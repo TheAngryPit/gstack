@@ -156,8 +156,14 @@ afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 describe.skipIf(process.platform === 'win32')('runtime roots carry every $GSTACK_ROOT file their skills read', () => {
   test('the extractor finds the known read-on-demand files in the Codex render', () => {
     const paths = referencedPaths('codex');
-    for (const rel of ['scripts/jargon-list.json', 'scripts/question-registry.ts', 'docs/askuserquestion-split.md', 'plan-devex-review/dx-hall-of-fame.md']) {
+    // Lean hot-path preamble points to references/preamble-full.md (which holds the
+    // on-demand jargon/question-registry/AUQ-split refs); skill-level refs stay in SKILL.md.
+    for (const rel of ['references/preamble-full.md', 'plan-devex-review/dx-hall-of-fame.md']) {
       expect(paths.has(rel), rel).toBe(true);
+    }
+    const fullRef = fs.readFileSync(path.join(ROOT, 'references', 'preamble-full.md'), 'utf-8');
+    for (const rel of ['scripts/jargon-list.json', 'scripts/question-registry.ts', 'docs/askuserquestion-split.md']) {
+      expect(fullRef, rel).toContain(rel);
     }
   });
 
@@ -194,7 +200,7 @@ describe.skipIf(process.platform === 'win32')('runtime roots carry every $GSTACK
       { cwd: tmp, encoding: 'utf8', timeout: 30_000, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: path.join(tmp, 'home-windows') } });
     expect(r.stderr).not.toContain('Cannot find module');
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain('--fix-check-prompt');
+    expect(r.stdout).toContain('--post-review');
   });
 
   // Value: protects=the question helper's --check and --signal-keys start from a
@@ -222,7 +228,7 @@ describe.skipIf(process.platform === 'win32')('runtime roots carry every $GSTACK
 
   test('a runtime root never gains a whole skill directory beside the rendered copies', () => {
     const { root } = buildRoot('codex');
-    for (const dir of ['plan-design-review', 'office-hours']) {
+    for (const dir of ['plan-design-review', 'office-hours', 'document-release']) {
       expect(fs.readdirSync(path.join(root, dir))).toEqual(['SKILL.md']);
       // A link on Codex, which skips a symlinked SKILL.md: a real copy would list the skill twice (GST-3161).
       expect(fs.lstatSync(path.join(root, dir, 'SKILL.md')).isSymbolicLink()).toBe(true);

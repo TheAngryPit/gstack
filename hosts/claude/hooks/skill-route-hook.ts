@@ -1,13 +1,12 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
 /**
  * skill-route-hook — UserPromptSubmit hook (Claude Code, and Codex through hosts/codex/hooks) that names the skill a prompt fits,
- * or the two that fit best (GST-1088, lane A; installed skills, GST-3123). On unless skill_routing is off (env
+ * or the two that fit best (GST-1088, lane A; installed skills, GST-3123). Off by default; runs when skill_routing is on (env
  * GSTACK_SKILL_ROUTING, then config skill_routing, then SWITCH_DEFAULT).
  *
  *   stdin (<= 256 KiB, 500 ms) -> switch on? -> JSON object with a prompt?
  *     -> not a /command -> score its head and tail windows against installed triggers
- *     -> a bug report with a skill installed that claims bug reports: one line naming that skill alone -> exit 0
- *     -> else at or above ROUTE_THRESHOLD: one additionalContext line naming up to MAX_ROUTES skills -> exit 0
+ *     -> at or above ROUTE_THRESHOLD: one additionalContext line naming up to MAX_ROUTES skills -> exit 0
  *
  * CONTRACT
  *   - Always exits 0 and never exits 2: it can never block a prompt. Any error
@@ -16,13 +15,14 @@
  *     no model call, no network.
  *   - An internal deadline (DEADLINE_MS) stays well under the registered 5 s timeout.
  *   - Every decision and failure is one line in $GSTACK_STATE_ROOT/hooks/skill-route.log
- *     (never the prompt text), with a per-session failure counter.
+ *     (never the prompt text: its length, its kind and the matched trigger, which is the skill's own phrase),
+ *     with a per-session failure counter.
  * Docs: docs/skill-routing-and-contracts.md.
  */
 import * as fs from 'fs';
 import {
   appendHookTrace, codexSkillsDir, firstStep, hintLine, hintVariant, hookHost, installedSkillsDir, readSkillSwitch, readStdinBounded,
-  routePrompt, scanCodexSkills, scanInstalledSkills, type HookHost, type RouteCandidate,
+  promptKind, routePrompt, scanCodexSkills, scanInstalledSkills, type HookHost, type RouteCandidate,
 } from '../../../lib/skill-route';
 import { itemSummary, parseContract } from '../../../lib/skill-contract';
 
@@ -76,7 +76,7 @@ async function main(host: HookHost): Promise<void> {
   const decision = routePrompt(p.prompt, skills, undefined, host);
   if (!decision.route) {
     const top = decision.candidates[0];
-    return trace({ event: 'no-route', reason: decision.reason, chars: p.prompt.length, top: top ? `${top.skill}:${top.score}` : '-', ...hostField });
+    return trace({ event: 'no-route', reason: decision.reason, chars: p.prompt.length, kind: promptKind(p.prompt), top: top ? `${top.skill}:${top.score}` : '-', ...hostField });
   }
   const route = decision.route;
   const frontmatter = skills.find(s => s.file === route.file)?.frontmatter ?? '';
@@ -84,17 +84,22 @@ async function main(host: HookHost): Promise<void> {
   const out = JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: hintLine(route, variantExtra(route, frontmatter), also, host) } });
   await new Promise<void>(resolve => process.stdout.write(out, () => resolve()));
   trace({
-    event: 'routed', skill: route.skill, score: route.score, source: route.gstack ? 'gstack' : route.file, variant: hintVariant(),
-    ...(decision.bugReport ? { bug_report: true } : {}),
-    ...(also ? { also: also.skill, also_score: also.score, also_source: also.gstack ? 'gstack' : also.file } : {}), ...hostField,
+    event: 'routed', skill: route.skill, score: route.score, trigger: route.trigger, source: route.gstack ? 'gstack' : route.file, variant: hintVariant(),
+    chars: p.prompt.length, kind: promptKind(p.prompt), ...(also ? { also: also.skill, also_score: also.score, also_source: also.gstack ? 'gstack' : also.file } : {}), ...hostField,
   });
 }
 
 /** Runs the hook for one host and exits 0; the Codex wrapper (hosts/codex/hooks/codex-skill-route-hook.ts) passes codex. */
-export function runSkillRouteHook(host: HookHost = hookHost()): void {
-  main(host)
-    .catch(e => trace({ event: 'error', why: e instanceof Error ? e.message : String(e) }, true))
-    .finally(() => process.exit(0));
+export async function runSkillRouteHook(host: HookHost = hookHost()): Promise<void> {
+  try {
+    await main(host);
+  } catch (e) {
+    trace({ event: 'error', why: e instanceof Error ? e.message : String(e) }, true);
+  } finally {
+    process.exit(0);
+  }
 }
 
-if (import.meta.main) runSkillRouteHook();
+if (import.meta.main) {
+  await runSkillRouteHook();
+}

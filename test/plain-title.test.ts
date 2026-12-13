@@ -213,6 +213,18 @@ describe('policy', () => {
     expect(loadPlainTitlePolicy(withPolicy(JSON.stringify({ ...base, replace_default_terms: true, body_since: '2026-11-20' })))).toEqual({ ...base, body_since: '2026-11-20' });
   });
 
+  // Value: protects=a repository lists the headings its own checks need open, and a bad entry is refused with the key named;
+  //   fails_when=unfolded_headings is rejected as an unknown key, accepts a non-list, an empty entry or a "## " prefix that never
+  //   matches, or a file with only empty codes and terms fails to load; why_new=qm#4062 (GST-4201)
+  test('unfolded_headings lists heading texts; the smallest file that sets it loads', () => {
+    const base = { codes: [], terms: [], replace_default_terms: true, since: '2026-11-29' };
+    expect(loadPlainTitlePolicy(withPolicy(JSON.stringify({ ...base, unfolded_headings: ['Wall of shame review report'] })))).toEqual({ codes: [], terms: [], since: base.since, allow: [], exempt_branch_prefixes: [], body_since: base.since, unfolded_headings: ['Wall of shame review report'] });
+    expect(loadPlainTitlePolicy(withPolicy(JSON.stringify(base)))!.unfolded_headings).toBeUndefined();
+    expect(() => loadPlainTitlePolicy(withPolicy(JSON.stringify({ ...base, unfolded_headings: 'Wall of shame review report' })))).toThrow(/unfolded_headings must be a list/);
+    expect(() => loadPlainTitlePolicy(withPolicy(JSON.stringify({ ...base, unfolded_headings: ['  '] })))).toThrow(/unfolded_headings must be a list/);
+    expect(() => loadPlainTitlePolicy(withPolicy(JSON.stringify({ ...base, unfolded_headings: ['## Wall of shame review report'] })))).toThrow(/unfolded_headings\[0\] .*without the leading ##/);
+  });
+
   test("gstack's policy loads and every allow entry says why", () => {
     expect(PLAIN_TITLE_POLICY_PATH).toBe('.gstack/plain-titles.json');
     expect(policy.since).toBe('2026-11-08');
@@ -243,9 +255,36 @@ describe('bin/gstack-plain-title', () => {
     expect(r.last).toBe('PLAIN_TITLE: refused=2');
   });
 
+  // Value: protects=--body-file folds and checks a body the way gstack-post does, so a listed heading stays open and passes;
+  //   fails_when=the CI check refuses the heading the repository's own check needs; why_new=qm#4062 (GST-4201)
+  test('a heading listed in unfolded_headings passes --body-file open; the keep-open marker alone is refused under a policy', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plain-title-bin-'));
+    fs.mkdirSync(path.join(dir, '.gstack'));
+    fs.writeFileSync(path.join(dir, PLAIN_TITLE_POLICY_PATH), JSON.stringify({ codes: [], terms: [], since: '2026-11-08', unfolded_headings: ['Wall of shame review report'] }));
+    const body = (heading: string, marker = '') => { const f = path.join(dir, 'b.md'); fs.writeFileSync(f, `The PR page keeps the review report open.\n\n## ${heading}\n${marker}\nReviewed commit: \`abc\`\n\n## Tests\n\n- one\n`); return f; };
+    try {
+      expect(run(dir, ['check', '--body-file', body('Wall of shame review report')])).toMatchObject({ status: 0, last: 'PLAIN_TITLE: ok' });
+      const r = run(dir, ['check', '--body-file', body('Some other report', '<!-- gstack-post: keep-unfolded -->\n')]);
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain('PLAIN_BODY: PLAIN_BODY_REFUSED unfolded "## Some other report"');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test('a plain title and branch exit 0 with ok', () => {
     const r = run(dirs.policy, ['check', '--title-file', file('t.txt', "Stop gstack from hitting GitHub's rate limit (GST-1713)\n"), '--branch', 'capy/github-rate-limit-gst-1713']);
     expect([r.status, r.last]).toEqual([0, 'PLAIN_TITLE: ok']);
+  });
+
+  // Value: protects=a PR body that quotes a comment opener in code still finds its Agent notes section; fails_when=the receipt and the
+  // words inside Agent notes are refused as body text; why_new=GSTA-881
+  test('a comment opener in inline code or a code fence above the Agent notes marker does not hide it', () => {
+    const notes = '<!-- gstack:agent-notes -->\n<details><summary>Agent notes</summary>\n\n```gstack-ship-receipt\n{"pr": 1}\n```\nRefs: pregate receipts\n\n</details>\n';
+    const inline = 'The body check keeps its place when the text quotes `<!-- foo -->` or `<!--` in code.\nWhy: a quoted opener hid the closing section.\n\n## What changed\n\n- Code spans such as `<!-- foo` are skipped.\n\n';
+    const fenced = 'The body check keeps its place when an example quotes a comment opener.\nWhy: a fenced opener hid the closing section.\n\n## Example\n\n```html\n<!-- an unclosed opener\n```\n\n';
+    for (const body of [inline, fenced]) {
+      const r = run(dirs.policy, ['check', '--body-file', file('opener.md', body + notes)]);
+      expect([r.status, r.stdout.trim()]).toEqual([0, 'PLAIN_TITLE: ok']);
+    }
   });
 
   test('warn mode and commit subjects only warn', () => {

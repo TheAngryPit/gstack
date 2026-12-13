@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { resolveWindowsBash, runScriptSync } from '../../lib/script-invocation';
 import { CAPY_LAUNCH_MARKERS } from '../../scripts/lib/shard-engine';
 
 const ROOT = path.resolve(import.meta.dir, '..', '..');
@@ -21,7 +22,11 @@ export interface ShipFx {
   commit(msg: string): void;
   /** Push to origin/main from a second clone, moving the base under the feature branch. */
   advanceBase(files: Record<string, string>): void;
+  stubDir: string;
+  /** Rewrite remote.origin.url (with insteadOf pointing back at the local bare origin so git stays offline). */
+  setOriginUrl(url: string): void;
   gh(script: string): void;
+  glab(script: string): void;
   run(bin: string, args: string[], extraEnv?: Record<string, string>): { status: number | null; stdout: string; stderr: string };
   cleanup(): void;
 }
@@ -53,18 +58,39 @@ export function shipFixture(base: Record<string, string> = {}, feat: Record<stri
     'README.md': '# Fx\n', 'src/a.ts': 'export const a = 1;\n', ...base });
   must(gitIn(work, ['add', '-A']), 'add'); must(gitIn(work, ['commit', '-qm', 'base']), 'seed commit');
   must(gitIn(work, ['push', '-q', 'origin', 'main']), 'push base'); gitIn(work, ['remote', 'set-head', 'origin', 'main']);
-  must(gitIn(work, ['config', `url.${origin}.insteadOf`, GITHUB_URL]), 'insteadOf'); must(gitIn(work, ['config', 'remote.origin.url', GITHUB_URL]), 'github origin');
+  const originUrl = process.platform === 'win32' ? origin.replace(/\\/g, '/') : origin;
+  must(gitIn(work, ['config', `url.${originUrl}.insteadOf`, GITHUB_URL]), 'insteadOf'); must(gitIn(work, ['config', 'remote.origin.url', GITHUB_URL]), 'github origin');
   must(gitIn(work, ['checkout', '-qb', 'feat']), 'branch');
   writeIn(work, feat);
   must(gitIn(work, ['add', '-A']), 'add feat'); must(gitIn(work, ['commit', '-qm', 'feat']), 'feat commit');
   const { GSTACK_HEADLESS: _h, OPENCLAW_SESSION: _o, CI: _c, GITHUB_ACTIONS: _g, ...ambient } = process.env;
   for (const name of CAPY_LAUNCH_MARKERS) delete ambient[name];
-  const env = { ...ambient, PATH: `${stub}:${process.env.PATH}`, GSTACK_STATE_ROOT: state, GSTACK_HOME: state, GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.com',
+  const ambientPath = Object.entries(ambient).find(([k]) => k.toLowerCase() === 'path')?.[1] ?? '';
+  for (const k of Object.keys(ambient)) if (k.toLowerCase() === 'path') delete ambient[k];
+  const env = { ...ambient, PATH: `${stub}${path.delimiter}${ambientPath}`, GSTACK_STATE_ROOT: state, GSTACK_HOME: state, GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.com',
     GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.com', GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'), GSTACK_SESSION_KIND: 'interactive' };
   fs.writeFileSync(path.join(root, 'gitconfig'), '[commit]\n\tgpgsign = false\n');
+  const writeShim = (name: 'gh' | 'glab', script: string) => {
+    const binPath = path.join(stub, name);
+    fs.writeFileSync(binPath, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    if (process.platform === 'win32') {
+      const bash = resolveWindowsBash({ env });
+      const cmd = bash.ok
+        ? `@echo off\r\n"${bash.bash.replace(/\//g, '\\')}" "${binPath.replace(/\\/g, '/')}" %*\r\n`
+        : '@echo off\r\nexit /b 127\r\n';
+      fs.writeFileSync(path.join(stub, `${name}.cmd`), cmd);
+    }
+  };
+  let currentOriginUrl = GITHUB_URL;
   const fx: ShipFx = {
-    root, work, origin, state,
+    root, work, origin, state, stubDir: stub,
     git: (...args) => gitIn(work, args),
+    setOriginUrl: url => {
+      gitIn(work, ['config', '--unset-all', `url.${originUrl}.insteadOf`]);
+      currentOriginUrl = url;
+      must(gitIn(work, ['config', `url.${originUrl}.insteadOf`, currentOriginUrl]), 'insteadOf');
+      must(gitIn(work, ['config', 'remote.origin.url', currentOriginUrl]), 'origin url');
+    },
     write: files => writeIn(work, files),
     commit: msg => { must(gitIn(work, ['add', '-A']), 'add'); must(gitIn(work, ['commit', '-qm', msg]), msg); },
     advanceBase: files => {
@@ -73,10 +99,12 @@ export function shipFixture(base: Record<string, string> = {}, feat: Record<stri
       writeIn(other, files);
       must(gitIn(other, ['add', '-A']), 'add'); must(gitIn(other, ['commit', '-qm', 'base moves']), 'base moves'); must(gitIn(other, ['push', '-q', 'origin', 'main']), 'push');
     },
-    gh: script => { fs.writeFileSync(path.join(stub, 'gh'), `#!/bin/sh\n${script}\n`, { mode: 0o755 }); },
+    gh: script => writeShim('gh', script),
+    glab: script => writeShim('glab', script),
     run: (bin, args, extraEnv = {}) => {
-      const r = spawnSync(bin, args, { cwd: work, encoding: 'utf8', timeout: 300_000, env: { ...env, ...extraEnv } });
-      return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+      const runEnv = { ...env, ...extraEnv };
+      const r = runScriptSync(bin, args, { cwd: work, encoding: 'utf8', timeout: 300_000, env: runEnv }, { env: runEnv });
+      return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr || (r.error ? r.error.message : '') };
     },
     cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
   };

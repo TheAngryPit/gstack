@@ -108,8 +108,12 @@ test('paid scope creation preserves non-Linux behavior without inherited qualifi
   }
 });
 
+// Root passes the ptrace check that makes a nondumpable process's /proc/<pid>/cwd unreadable, so the uninspectable-process
+// paths these cases need cannot happen there.
+const NONDUMPABLE_DENIES = process.getuid?.() !== 0;
+
 describe.skipIf(process.platform !== 'linux')('bootstrap attempt retention boundaries', () => {
-  test('pre-existing same-uid nondumpable host process is not an attempt writer', async () => {
+  test.skipIf(!NONDUMPABLE_DENIES)('pre-existing same-uid nondumpable host process is not an attempt writer', async () => {
     const child = await censusProcess('dumpable(0);');
     expect(fs.statSync(`/proc/${child.pid}`).uid).toBe(process.getuid!());
     expect(() => fs.readlinkSync(`/proc/${child.pid}/cwd`)).toThrow('EACCES');
@@ -151,7 +155,7 @@ describe.skipIf(process.platform !== 'linux')('bootstrap attempt retention bound
     } finally { dir.mockRestore(); read.mockRestore(); }
   });
 
-  test.each(['new process', 'new denial', 'different lifetime'])('%s cannot inherit an unrelated process census exclusion', async scenario => {
+  test.skipIf(!NONDUMPABLE_DENIES).each(['new process', 'new denial', 'different lifetime'])('%s cannot inherit an unrelated process census exclusion', async scenario => {
     const child = scenario === 'new process' ? undefined : await censusProcess(scenario === 'different lifetime'
       ? 'dumpable(0);'
       : "process.stdin.once('data', () => { dumpable(0); console.log('changed'); });");
@@ -265,7 +269,7 @@ describe.skipIf(process.platform !== 'linux')('bootstrap attempt retention bound
     } finally { stat.mockRestore(); }
   });
 
-  test('reusing a scope cannot baseline-exempt an unreadable process from its prior attempt', async () => {
+  test.skipIf(!NONDUMPABLE_DENIES)('reusing a scope cannot baseline-exempt an unreadable process from its prior attempt', async () => {
     const { temporary, scope, root: outer } = fixture();
     const first = project(temporary);
     const retained = register(first, scope);
@@ -339,6 +343,46 @@ describe.skipIf(process.platform !== 'linux')('bootstrap attempt retention bound
       expect(receipt.complete).toBe(outcome === 'settled');
       if (outcome !== 'settled') expect(receipt.errors.join(' ')).toContain('writer census unavailable');
     } finally { read.mockRestore(); link.mockRestore(); }
+  });
+
+  // Value: protects=retention survives a sibling same-UID process whose Linux kernel do_exit() (PF_EXITING, EACCES on
+  //   /proc/<pid>/fd) takes longer than 20 ms under parallel shard load (Trunk flake 2026-11-30 on quick-bun-default
+  //   run 46514842818); fails_when=exitedDuringCensus gives up after 20 ms while the process is still tearing down;
+  //   why_new=the settled case above transitioned on observation 2 (~1 ms), never past 20 ms; seam=fs.readdirSync and
+  //   fs.readFileSync on /proc/<pid>
+  test('permission denial on /proc/<pid>/fd during slow kernel exit (>20 ms) settles cleanly', async () => {
+    const { temporary, scope } = fixture();
+    const root = project(temporary);
+    const retention = register(root, scope);
+    installed(root);
+    await settled(retention, root);
+    const child = await censusProcess('');
+    const originalRead = fs.readFileSync;
+    const originalDir = fs.readdirSync;
+    let deniedAt = 0;
+    const read = spyOn(fs, 'readFileSync').mockImplementation(((file: any, ...args: any[]) => {
+      const content = (originalRead as any)(file, ...args);
+      if (file !== `/proc/${child.pid}/stat` || !deniedAt) return content;
+      const boundary = content.lastIndexOf(') ') + 2;
+      const fields = content.slice(boundary).split(' ');
+      fields[6] = String(Number(fields[6]) | 4);
+      if (Date.now() - deniedAt >= 60) fields[0] = 'Z';
+      return content.slice(0, boundary) + fields.join(' ');
+    }) as any);
+    const dir = spyOn(fs, 'readdirSync').mockImplementation(((file: any, ...args: any[]) => {
+      if (file === `/proc/${child.pid}/fd`) {
+        if (!deniedAt) deniedAt = Date.now();
+        throw Object.assign(new Error('exit teardown fd denied'), { code: 'EACCES', syscall: 'scandir', path: file });
+      }
+      return (originalDir as any)(file, ...args);
+    }) as any);
+    try {
+      const receipt = retention.retain();
+      expect(deniedAt).toBeGreaterThan(0);
+      expect(receipt.quiescent).toBe(true);
+      expect(receipt.complete).toBe(true);
+      expect(receipt.errors).toEqual([]);
+    } finally { read.mockRestore(); dir.mockRestore(); }
   });
 
   test('unreadable owned installation is never acknowledged as complete', async () => {

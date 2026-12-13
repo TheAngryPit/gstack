@@ -16,9 +16,10 @@
  * branches share a file, and the key is always one contained path segment).
  * On Capy (GSTACK_CAPY=1) the state root is thrown away with the machine, so
  * every write is mirrored: to GSTACK_APPROVALS_DIR when set, else to the
- * directory the Captain named by creating `approvals/` in its drive
+ * `approvals/` directory inside the single mounted Captain drive
  * (`~/.capy/drive/captain-<name>/approvals/<slug>/<branch key>.jsonl`, which every
- * crew thread can read), else to the private project-user Drive folder
+ * crew thread can read; skipped when more than one `captain-*` drive is mounted),
+ * else to the private project-user Drive folder
  * (`<drive>/approvals/<slug>/<branch key>.jsonl`). GSTACK_APPROVALS_MIRROR=0
  * turns the mirror off. Reads take the union of both. A fixture (bun test, or a
  * state root or repository in the temp directory) only mirrors inside the temp
@@ -139,18 +140,30 @@ export function locate(o: { cwd: string; env: Env; branch?: string }): StoreLoca
 }
 
 /**
- * The approvals directory a Captain named for its crew: exactly one mounted Captain drive
- * (`~/.capy/drive/captain-*`) holding an `approvals/` directory. Two Captains with one each
- * is ambiguous, so neither is taken and the private project-user folder stays the mirror.
+ * The approvals directory a Captain named for its crew: the `approvals/` directory inside
+ * the single mounted Captain drive (`~/.capy/drive/captain-*`). When more than one Captain
+ * drive is mounted (even if only one has created `approvals/`), gstack cannot tell which
+ * Captain controls this lane, so neither is taken and the private project-user folder stays
+ * the mirror unless `GSTACK_APPROVALS_DIR` names the controlling Captain's directory.
  */
 export function captainApprovalsDir(env: Env): string | undefined {
   if (env.GSTACK_CAPY !== '1') return undefined;
   const drive = path.join(env.HOME || os.homedir(), '.capy', 'drive');
-  let found: string[];
+  let captains: string[];
   try {
-    found = fs.readdirSync(drive).filter(d => d.startsWith('captain-')).map(d => path.join(drive, d, 'approvals')).filter(p => { try { return fs.statSync(p).isDirectory(); } catch { return false; } });
+    captains = fs.readdirSync(drive)
+      .filter(d => d.startsWith('captain-'))
+      .map(d => path.join(drive, d))
+      .filter(p => {
+        try { return fs.statSync(p).isDirectory(); } catch (e: any) {
+          if (e?.code !== 'ENOENT' && e?.code !== 'ELOOP') return true;
+          try { const l = fs.lstatSync(p); return l.isDirectory() || l.isSymbolicLink(); } catch (le: any) { return le?.code !== 'ENOENT'; }
+        }
+      });
   } catch { return undefined; }
-  return found.length === 1 ? found[0] : undefined;
+  if (captains.length !== 1) return undefined;
+  const approvals = path.join(captains[0]!, 'approvals');
+  try { return fs.statSync(approvals).isDirectory() ? approvals : undefined; } catch { return undefined; }
 }
 
 function readRows(file: string | undefined): ApprovalRow[] {
@@ -186,13 +199,18 @@ function validDate(d: string): boolean {
 
 export interface NewRow { ask: string; words: string; by: string; scope: string; pending?: string; outcome?: string; date?: string; source?: string }
 
-/** An autoplan run id as gstack-autoplan mints it: the run directory's name, a hyphen, six random letters (since GST-3015), a hyphen, then a 14-digit time stamp. */
-const MINTED_RUN_ID = /^[A-Za-z0-9._-]{1,64}-\d{14}$/;
-/** The part of a minted run id the exemption covers: the 14-digit stamp and, when the name ends in a thread code, its digits. */
-const RUN_ID_STAMP = /(?:(?<!\d)\d{1,6}-)?\d{14}$/;
+/**
+ * An autoplan run id as gstack-autoplan mints it: the run directory's name, a hyphen, six random letters (since GST-3015), a hyphen, then a
+ * 14-digit time stamp; or as interactive /autoplan minted it before #4402: the branch name, a hyphen, then a YYYYMMDD-HHMMSS stamp that is
+ * a real calendar time.
+ */
+const MINTED_RUN_ID = /^[A-Za-z0-9._-]{1,64}-(?:\d{14}|\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])-(?:[01]\d|2[0-3])[0-5]\d[0-5]\d)$/;
+/** The part of a minted run id the exemption covers: the stamp and, when the name ends in a thread code or issue number, its digits. */
+const RUN_ID_STAMP = /(?:(?<!\d)\d{1,6}-)?(?:\d{14}|\d{8}-\d{6})$/;
 
 /**
- * A fix-check round grant's scope as gstack-approvals round-grant writes it (lib/review-round-grant.ts): its stop= token is the
+ * A fix-check round grant's scope as the retired gstack-approvals round-grant wrote it (removed in GST-3562 part 4; rows
+ * recorded before still render in Approvals tables): its stop= token is the
  * /ship run id, often a PR number, a dash and a short sha (`507-7192673`), which pii.phone.e164 reads as a phone number
  * (harness-evals #507). Only a phone finding that starts inside that token of the scope field is skipped; the reason, the words
  * and every other field, a grant-shaped excerpt pasted into them included, are scanned as usual.
@@ -292,10 +310,10 @@ export type RepoVisibility = 'public' | 'private' | 'unknown';
 
 /**
  * The repository's visibility as GitHub reports it through gh, for the repository gh acts on by default (GH_REPO, its
- * default repo, an upstream remote) and for the origin remote a PR is opened against: private only when every one
- * asked is private, public when any is public, and unknown for anything gh cannot answer.
+ * default repo, an upstream remote) and for the origin remote a PR is opened against, plus `target` when a command publishes to an
+ * explicit --repo: private only when every one asked is private, public when any is public, and unknown for anything gh cannot answer.
  */
-export function repoVisibility(cwd: string, env: Env = process.env): RepoVisibility {
+export function repoVisibility(cwd: string, env: Env = process.env, target?: string): RepoVisibility {
   const ask = (repo: string[]): RepoVisibility => {
     const r = spawnSync('gh', ['repo', 'view', ...repo, '--json', 'visibility', '-q', '.visibility'], { cwd, env, encoding: 'utf8', timeout: 15_000 });
     if (r.status !== 0) return 'unknown';
@@ -304,7 +322,7 @@ export function repoVisibility(cwd: string, env: Env = process.env): RepoVisibil
   };
   const origin = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd, env, encoding: 'utf8', timeout: 15_000 });
   const slug = origin.status === 0 ? /([^/:]+\/[^/]+?)(?:\.git)?\/*$/.exec(origin.stdout.trim())?.[1] : undefined;
-  const seen = [ask([]), ...(slug ? [ask([slug])] : [])];
+  const seen = [ask([]), ...(slug ? [ask([slug])] : []), ...(target ? [ask([target])] : [])];
   return seen.includes('public') ? 'public' : seen.every(v => v === 'private') ? 'private' : 'unknown';
 }
 
@@ -389,10 +407,20 @@ export function approvalsGrantStopSpans(text: string): Array<{ line: number; fro
   return spans;
 }
 
-interface DecisionLike { id?: string; title?: string; status?: string; chosen?: string | null; recommended?: string | null; gate_rev?: number; answered_at?: string; answered_by?: string; reply?: string; owner_reply?: string; answer_words?: string; words_by?: string; carried_from?: string; label?: string; chosen_text?: string;
+interface DecisionLike { id?: string; run?: string; title?: string; status?: string; chosen?: string | null; recommended?: string | null; gate_rev?: number; answered_at?: string; answered_by?: string; reply?: string; owner_reply?: string; answer_words?: string; words_by?: string; carried_from?: string; label?: string; chosen_text?: string;
   carried_gate_from?: string; carried_gate_rev?: number; carried_answered_by?: string; carried_under?: string; carry_check?: string }
 
 const stripRef = (t: string) => t.replace(/\s*\[[^\]]*\]\s*$/, '').trim();
+
+/**
+ * The run id an autoplan run directory answers to: run.json's, else the newest run its gate rows carry (an interactive
+ * /autoplan writes no run.json and appends every run to the same directory, #4402), else the directory name.
+ */
+export function autoplanRunId(runDir: string, run: Record<string, any>, rows: readonly { run?: unknown }[]): string {
+  if (run.run ?? run.id) return String(run.run ?? run.id);
+  const newest = [...rows].reverse().find(r => typeof r.run === 'string' && r.run.length > 0)?.run;
+  return typeof newest === 'string' ? newest : path.basename(runDir);
+}
 
 /**
  * Rows for every answered gate in an autoplan run: one row per answer event (gate_rev, time, answerer), covering
@@ -417,8 +445,9 @@ export function importAutoplan(runDir: string, branch: string, by?: string): App
   const plan = reviewedPlan(runDir, run);
   const planTitle = firstTitle(plan.text) ?? 'the plan';
   const planSha = plan.sha;
-  const runId = String(run.run ?? run.id ?? path.basename(runDir));
-  const answered = rows.filter(r => r.status && r.status !== 'pending' && r.answered_at && !r.carried_from);
+  const runId = autoplanRunId(runDir, run, rows);
+  const own = (run.run ?? run.id) || !rows.some(r => r.run === runId) ? rows : rows.filter(r => r.run === runId);
+  const answered = own.filter(r => r.status && r.status !== 'pending' && r.answered_at && !r.carried_from);
   if (!answered.length) return { code: 'APPROVAL_IMPORT_UNANSWERED', message: `no answered gate in ${runDir}` };
   const groups = new Map<string, DecisionLike[]>();
   for (const r of answered) {
@@ -433,7 +462,7 @@ export function importAutoplan(runDir: string, branch: string, by?: string): App
     const outcome: Outcome = !p1 ? 'pending' : p1.chosen === 'a' || p1.chosen === 'b' ? 'approved' : p1.chosen === 'e' ? 'rejected' : 'pending';
     const items = group.filter(r => r !== p1);
     const changed = items.filter(r => r.chosen && r.recommended && r.chosen !== r.recommended);
-    const stillPending = rows.filter(r => r.gate_rev === rev && r.status === 'pending');
+    const stillPending = own.filter(r => r.gate_rev === rev && r.status === 'pending');
     const answerer = first.answered_by ?? 'unknown';
     const carried = p1?.carried_gate_from ? p1 : undefined;
     const relayed = carried?.carried_answered_by && carried.carried_answered_by !== 'human' ? `, relayed by ${carried.carried_answered_by}` : '';

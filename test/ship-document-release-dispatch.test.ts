@@ -30,7 +30,7 @@ afterAll(() => fs.rmSync(generated, { recursive: true, force: true }));
 
 describe('pre-publication documentation lifecycle', () => {
   test('final verification orders build, bounded documentation refresh, freeze and evidence', () => {
-    const body = read('ship/SKILL.md.tmpl');
+    const body = read('ship/SKILL.md.tmpl') + '\n' + read('ship/sections/preflight.md.tmpl') + '\n' + read('ship/sections/release-prep.md.tmpl') + '\n' + read('ship/sections/verify-and-push.md.tmpl');
     const gate = body.slice(body.indexOf('## Step 16:'), body.indexOf('## Step 17:'));
     const steps = ['### 1. Finish writers and prepare outputs', '### 2. Choose the change route',
       '### 3. Resolve documentation freshness', '### 4. Verify the frozen candidate', '### 5. Report, then push'];
@@ -48,7 +48,7 @@ describe('pre-publication documentation lifecycle', () => {
   });
 
   test('dispatch is carved before commit and final verification on every host', () => {
-    const claude = fs.readFileSync(path.join(generated, 'ship/SKILL.md'), 'utf8');
+    const claude = fs.readFileSync(path.join(generated, 'ship/SKILL.md'), 'utf8') + '\n' + fs.readFileSync(path.join(generated, 'ship/sections/release-prep.md'), 'utf8') + '\n' + fs.readFileSync(path.join(generated, 'ship/sections/verify-and-push.md'), 'utf8');
     const marker = '## Step 14.5: Documentation audit (every ship)';
     expect(claude.indexOf(marker)).toBeGreaterThan(0);
     expect(claude.indexOf('ship/sections/documentation.md', claude.indexOf(marker))).toBeLessThan(claude.indexOf('## Step 15:'));
@@ -124,7 +124,7 @@ describe('pre-publication documentation lifecycle', () => {
       'Only verified permitted child edits may differ. Other edits or base changes make the audit stale',
       'Later changes require the remaining re-audit or a risk decision',
       'never silently refreshed hashes']) expect(body).toContain(text);
-    expect(body).not.toContain('block /ship on subagent failure');
+    expect(body).not.toMatch(/block \/(gstack-)?ship on subagent failure/);
   });
 
   test('stale detection does not spend the remaining audit, but repair and inline takeover do', () => {
@@ -155,7 +155,7 @@ describe('pre-publication documentation lifecycle', () => {
     expectMentions(body, [['never', 'section', 'another']], 'body');
     expect(body).toContain('gstack-post pr-body <pr-number> --body-file "${PR_BODY_FILE:?restore the composed body path}"');
     expect(body).toContain('gstack-redact --from-file "$PR_BODY_FILE" --auto-redact');
-    expect(read('ship/SKILL.md.tmpl')).toContain('existing PRs and docs-only changes');
+    expect(read('ship/sections/release-prep.md.tmpl')).toContain('existing PRs and docs-only changes');
     expect(read('ship/sections/apple-release.md.tmpl')).toContain('read-only');
     expect(read('ship/sections/apple-release.md.tmpl')).toContain('ship/sections/documentation.md');
   });

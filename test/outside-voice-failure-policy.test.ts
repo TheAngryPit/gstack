@@ -73,7 +73,7 @@ describe('incomplete review coverage stays explicit', () => {
       }
     });
 
-  test.each(['review/sections/adversarial.md', 'ship/sections/adversarial.md'])('generated %s', (rel) => {
+  test.each(['review/sections/edge-case-audit.md', 'ship/sections/adversarial.md'])('generated %s', (rel) => {
     expect(timeoutLine(fs.readFileSync(path.join(ROOT, rel), 'utf8'))).toContain('MISSING COVERAGE');
   });
 });

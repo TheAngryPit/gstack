@@ -6,8 +6,8 @@ import { replaceBlock } from './native-template-utils';
 export function adaptAutoplan(text: string, ctx: TemplateContext, source: string): string {
   if (ctx.host !== 'codex') return text;
 
-  if (source.endsWith('SKILL.md.tmpl')) {
-    text = replaceBlock(text, '## Filesystem Boundary — {{OUTSIDE_LABEL}} Prompts', '## Phase 0: Intake',
+  if (source.endsWith('/intake-and-preflight.md.tmpl')) {
+    text = replaceBlock(text, '## Filesystem Boundary — {{OUTSIDE_LABEL}} Prompts', '## Phase 0: Intake + Restore Point',
       `## Native reviewer boundary
 
 ${generateCodexNativeReview(ctx, 'autoplan phase review')}
@@ -32,6 +32,13 @@ Check the existing codex_reviews switch: disabled skips the additional reviewer 
 and records that gap; the primary native reviewer remains required. A fresh context
 is not cross-model proof. Use each phase's approved snapshot and bounded packet.
 Timeout, failed dispatch, or missing final output is review_not_run, never clean.`);
+    text = text.replace(/### Auto-escalation preflight[\s\S]*$/, `### Model routing
+
+Use the task's authorized model routing policy and the models and tools advertised
+by the current Codex session. External audits or added spending require explicit
+authorization. Record model guidance and proceed through the existing review gate.`);
+  }
+  if (source.endsWith('SKILL.md.tmpl') || source.endsWith('/intake-and-preflight.md.tmpl')) {
     text = text.replaceAll('{{NATIVE_LABEL}}', 'Primary native reviewer')
       .replaceAll('{{OUTSIDE_LABEL}}', 'Native reviewer B')
       .replaceAll('{{OUTSIDE_PROVIDER}}', 'native-context')
@@ -42,8 +49,8 @@ Timeout, failed dispatch, or missing final output is review_not_run, never clean
         'On Codex, use the advertised native read tool for the installed phase driver,\n   then use that same supported read path for its methodology ranges.')
       .replace('`nativePrompt` is the file\'s review body, not the Agent prompt. Resume at the first incomplete gate.',
         '`nativePrompt` is the reviewer body, not the worker task wrapper. Send it through the advertised native API. Resume at the first incomplete gate.');
-    return text;
   }
+  if (source.endsWith('SKILL.md.tmpl') || source.endsWith('/intake-and-preflight.md.tmpl')) return text;
 
   const match = source.match(/\/(ceo|design|dx|eng)-phase\.md\.tmpl$/);
   if (!match) return text;

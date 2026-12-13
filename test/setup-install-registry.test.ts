@@ -5,8 +5,9 @@
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import { canRevokeWrites } from './helpers/fs-caps';
 import { cleanupFixtures, cleanupSeed, makeFixture, makeSource, put, registryRows, ROOT, runSetup, setVersion, tree } from './helpers/install-fixture';
 
 afterEach(cleanupFixtures);
@@ -88,9 +89,187 @@ describe.skipIf(process.platform === 'win32')('install ownership rules', () => {
     const r = runSetup(f, join(src, 'setup'), ['--refresh-registered']);
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(r.stdout).toMatch(/claude\s+full\s+global\s+updated\s+1\.91\.10\.0 -> 1\.91\.14\.0/);
-    expect(r.stdout).toMatch(/codex\s+experimental\s+global\s+updated\s+1\.91\.12\.0 -> 1\.91\.14\.0/);
+    expect(r.stdout).toMatch(/codex\s+full\s+global\s+updated\s+1\.91\.12\.0 -> 1\.91\.14\.0/);
     expect((lstatSync(file).mode & 0o777).toString(8)).toBe('600');
   }, 90_000);
+
+  test('--refresh-registered refreshes multiple custom CODEX_HOME installs independently and leaves default ~/.codex and user files untouched', () => {
+    const f = makeFixture();
+    const src = makeSource(f, join(f.home, 'gstack'), '1.91.12.0');
+    const codexA = join(f.home, 'codex-work');
+    const codexB = join(f.home, 'codex-personal');
+    const codexDefault = join(f.home, '.codex');
+    const codexUnregistered = join(f.home, 'codex-other');
+
+    put(join(codexA, 'config.toml'), 'model = "gpt-5.6-sol"\n');
+    put(join(codexA, 'skills/my-work-skill/SKILL.md'), '---\nname: my-work-skill\ndescription: work\n---\n');
+    put(join(codexB, 'config.toml'), 'model = "gpt-6.3-astra"\n');
+    put(join(codexB, 'skills/my-personal-skill/SKILL.md'), '---\nname: my-personal-skill\ndescription: personal\n---\n');
+    put(join(codexDefault, 'config.toml'), 'model = "gpt-6.3-astra"\n');
+    put(join(codexDefault, 'skills/my-default-skill/SKILL.md'), '---\nname: my-default-skill\ndescription: default\n---\n');
+    put(join(codexUnregistered, 'config.toml'), 'model = "gpt-6.3-astra"\n');
+    put(join(codexUnregistered, 'skills/my-other-skill/SKILL.md'), '---\nname: my-other-skill\ndescription: other\n---\n');
+    const defaultBefore = tree(codexDefault);
+    const unregisteredBefore = tree(codexUnregistered);
+
+    for (const codexHome of [codexA, codexB]) {
+      const init = runSetup(f, join(src, 'setup'), ['--host', 'codex'], { env: { CODEX_HOME: codexHome } });
+      expect(init.status, init.stdout + init.stderr).toBe(0);
+    }
+    expect(tree(codexDefault)).toEqual(defaultBefore);
+    expect(registryRows(f).map(row => [row[0], row[3], row[6]]).sort()).toEqual([
+      ['codex', join(codexB, 'skills'), '1.91.12.0'],
+      ['codex', join(codexA, 'skills'), '1.91.12.0'],
+    ]);
+
+    const regFile = join(f.home, '.gstack/installs.tsv');
+    put(
+      regFile,
+      readFileSync(regFile, 'utf8').replace(
+        new RegExp(`^(codex\\tglobal\\t-\\t${join(codexA, 'skills').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\t[^\\t]*\\t[^\\t]*\\t)1\\.91\\.12\\.0`, 'm'),
+        '$11.91.10.0',
+      ),
+      0o600,
+    );
+
+    setVersion(src, '1.91.14.0');
+    const refreshNoEnv = runSetup(f, join(src, 'setup'), ['--refresh-registered']);
+    expect(refreshNoEnv.status, refreshNoEnv.stdout + refreshNoEnv.stderr).toBe(0);
+    expect(refreshNoEnv.stdout).toMatch(/codex\s+full\s+global\s+updated\s+1\.91\.10\.0 -> 1\.91\.14\.0\s+~\/codex-work\/skills/);
+    expect(refreshNoEnv.stdout).toMatch(/codex\s+full\s+global\s+updated\s+1\.91\.12\.0 -> 1\.91\.14\.0\s+~\/codex-personal\/skills/);
+    expect(refreshNoEnv.stdout).toContain('model profile: gpt-5.6-sol');
+    expect(refreshNoEnv.stdout).toContain('model profile: gpt-6-astra');
+    expect(tree(codexDefault)).toEqual(defaultBefore);
+    expect(tree(codexUnregistered)).toEqual(unregisteredBefore);
+
+    const rowsAfterFirst = registryRows(f).sort((a, b) => a[3].localeCompare(b[3]));
+    expect(rowsAfterFirst.map(row => [row[0], row[1], row[3], row[4], row[6]])).toEqual([
+      ['codex', 'global', join(codexB, 'skills'), join(codexB, 'skills/gstack'), '1.91.14.0'],
+      ['codex', 'global', join(codexA, 'skills'), join(codexA, 'skills/gstack'), '1.91.14.0'],
+    ]);
+    expect(rowsAfterFirst[0][8]).not.toBe('committed');
+    expect(rowsAfterFirst[1][8]).not.toBe('committed');
+    expect(rowsAfterFirst[0][8]).not.toBe(rowsAfterFirst[1][8]);
+    expect(readFileSync(join(codexA, 'skills/gstack-review/SKILL.md'), 'utf8')).toContain(`"${join(codexA, 'skills/gstack/bin/gstack-skill-start')}" --skill "review" --model "gpt-5.6-sol"`);
+    expect(readFileSync(join(codexB, 'skills/gstack-review/SKILL.md'), 'utf8')).toContain(`"${join(codexB, 'skills/gstack/bin/gstack-skill-start')}" --skill "review" --model "gpt-6-astra"`);
+    expect(readFileSync(join(codexA, 'skills/gstack-review/sections/full-workflow.md'), 'utf8')).toContain(`GSTACK_ROOT="${join(codexA, 'skills/gstack')}"`);
+    expect(readFileSync(join(codexB, 'skills/gstack-review/sections/full-workflow.md'), 'utf8')).toContain(`GSTACK_ROOT="${join(codexB, 'skills/gstack')}"`);
+    expect(readFileSync(join(codexA, 'skills/my-work-skill/SKILL.md'), 'utf8')).toContain('name: my-work-skill');
+    expect(readFileSync(join(codexB, 'skills/my-personal-skill/SKILL.md'), 'utf8')).toContain('name: my-personal-skill');
+    expect(readFileSync(join(codexA, 'config.toml'), 'utf8')).toBe('model = "gpt-5.6-sol"\n');
+    expect(readFileSync(join(codexB, 'config.toml'), 'utf8')).toBe('model = "gpt-6.3-astra"\n');
+
+    // Inheriting CODEX_HOME pointing at one registered home (or an unregistered home)
+    // must still refresh each registered home at its own saved destination.
+    setVersion(src, '1.91.15.0');
+    const refreshWithOneEnv = runSetup(f, join(src, 'setup'), ['--refresh-registered'], { env: { CODEX_HOME: codexA } });
+    expect(refreshWithOneEnv.status, refreshWithOneEnv.stdout + refreshWithOneEnv.stderr).toBe(0);
+    expect(refreshWithOneEnv.stdout).toMatch(/codex\s+full\s+global\s+updated\s+1\.91\.14\.0 -> 1\.91\.15\.0\s+~\/codex-work\/skills/);
+    expect(refreshWithOneEnv.stdout).toMatch(/codex\s+full\s+global\s+updated\s+1\.91\.14\.0 -> 1\.91\.15\.0\s+~\/codex-personal\/skills/);
+    expect(tree(codexDefault)).toEqual(defaultBefore);
+    expect(tree(codexUnregistered)).toEqual(unregisteredBefore);
+    expect(registryRows(f).map(row => [row[0], row[3], row[6]]).sort()).toEqual([
+      ['codex', join(codexB, 'skills'), '1.91.15.0'],
+      ['codex', join(codexA, 'skills'), '1.91.15.0'],
+    ]);
+
+    setVersion(src, '1.91.16.0');
+    const refreshWithUnregisteredEnv = runSetup(f, join(src, 'setup'), ['--refresh-registered'], { env: { CODEX_HOME: codexUnregistered } });
+    expect(refreshWithUnregisteredEnv.status, refreshWithUnregisteredEnv.stdout + refreshWithUnregisteredEnv.stderr).toBe(0);
+    expect(tree(codexDefault)).toEqual(defaultBefore);
+    expect(tree(codexUnregistered)).toEqual(unregisteredBefore);
+    expect(registryRows(f).map(row => [row[0], row[3], row[6]]).sort()).toEqual([
+      ['codex', join(codexB, 'skills'), '1.91.16.0'],
+      ['codex', join(codexA, 'skills'), '1.91.16.0'],
+    ]);
+
+    const status = runSetup(f, join(src, 'setup'), ['--status']);
+    expect(status.status, status.stdout + status.stderr).toBe(0);
+    expect(status.stdout).toMatch(/codex\s+full\s+global\s+current\s+1\.91\.16\.0\s+~\/codex-work\/skills/);
+    expect(status.stdout).toMatch(/codex\s+full\s+global\s+current\s+1\.91\.16\.0\s+~\/codex-personal\/skills/);
+  }, 180_000);
+
+  test('--refresh-registered refreshes both default ~/.codex and a custom CODEX_HOME without clobbering the default model profile', () => {
+    const f = makeFixture();
+    const src = makeSource(f, join(f.home, 'gstack'), '1.91.12.0');
+    const codexCustom = join(f.home, 'codex-custom');
+    put(join(f.home, '.codex/config.toml'), 'model = "gpt-6.3-astra"\n');
+    put(join(codexCustom, 'config.toml'), 'model = "gpt-5.6-sol"\n');
+
+    expect(runSetup(f, join(src, 'setup'), ['--host', 'codex']).status).toBe(0);
+    expect(runSetup(f, join(src, 'setup'), ['--host', 'codex'], { env: { CODEX_HOME: codexCustom } }).status).toBe(0);
+
+    setVersion(src, '1.91.14.0');
+    const refresh = runSetup(f, join(src, 'setup'), ['--refresh-registered'], { env: { CODEX_HOME: codexCustom } });
+    expect(refresh.status, refresh.stdout + refresh.stderr).toBe(0);
+    expect(refresh.stdout).toMatch(/codex\s+full\s+global\s+updated\s+1\.91\.12\.0 -> 1\.91\.14\.0\s+~\/\.codex\/skills/);
+    expect(refresh.stdout).toMatch(/codex\s+full\s+global\s+updated\s+1\.91\.12\.0 -> 1\.91\.14\.0\s+~\/codex-custom\/skills/);
+
+    const rows = registryRows(f).sort((a, b) => a[3].localeCompare(b[3]));
+    expect(rows.map(row => [row[0], row[3], row[6]])).toEqual([
+      ['codex', join(f.home, '.codex/skills'), '1.91.14.0'],
+      ['codex', join(codexCustom, 'skills'), '1.91.14.0'],
+    ]);
+    expect(rows[0][8]).toBe('committed');
+    expect(rows[1][8]).not.toBe('committed');
+    // Refreshing codex-custom last must not rewrite shared .agents/skills to gpt-5.6-sol.
+    expect(readFileSync(join(f.home, '.codex/skills/gstack-review/SKILL.md'), 'utf8')).toContain('--skill "review" --model "gpt-6-astra"');
+    expect(readFileSync(join(codexCustom, 'skills/gstack-review/SKILL.md'), 'utf8')).toContain('--skill "review" --model "gpt-5.6-sol"');
+  }, 120_000);
+
+  test('--refresh-registered failure reports the registered CODEX_HOME destination and retry command', () => {
+    const f = makeFixture();
+    const src = makeSource(f, join(f.home, 'gstack'), '1.91.12.0');
+    const codexCustom = join(f.home, 'codex-work');
+    expect(runSetup(f, join(src, 'setup'), ['--host', 'codex'], { env: { CODEX_HOME: codexCustom } }).status).toBe(0);
+
+    // Mid-install failure (child writes its own summary row via _setup_exit_summary)
+    if (canRevokeWrites()) {
+      chmodSync(join(codexCustom, 'skills'), 0o555);
+      let midFail;
+      try {
+        midFail = runSetup(f, join(src, 'setup'), ['--refresh-registered']);
+      } finally {
+        chmodSync(join(codexCustom, 'skills'), 0o755);
+      }
+      expect(midFail.status).toBe(1);
+      expect(midFail.stdout).toMatch(/codex\s+full\s+global\s+failed.*~\/codex-work\/skills/);
+      expect(midFail.stdout).toContain(`Retry: cd ${realpathSync(src)} && CODEX_HOME=${codexCustom} ./setup --host codex --global`);
+    }
+
+    // Pre-install failure (parent synthesizes the failed summary row; independent of chmod write enforcement)
+    chmodSync(join(src, 'browse/dist/browse'), 0o644);
+    let preFail;
+    try {
+      preFail = runSetup(f, join(src, 'setup'), ['--refresh-registered']);
+    } finally {
+      chmodSync(join(src, 'browse/dist/browse'), 0o755);
+    }
+    expect(preFail.status).toBe(1);
+    expect(preFail.stdout).toMatch(/codex\s+full\s+global\s+failed.*~\/codex-work\/skills/);
+    expect(preFail.stdout).toContain(`Retry: cd ${realpathSync(src)} && CODEX_HOME=${codexCustom} ./setup --host codex --global`);
+  }, 120_000);
+
+  test('custom CODEX_HOME refuses silent wrong-model activation when per-install render fails and escapes retry paths', () => {
+    const f = makeFixture();
+    const src = makeSource(f, join(f.home, 'gstack dir'), '1.91.12.0');
+    const stateDir = join(f.home, 'state dir');
+    const codexSpace = join(f.home, 'codex $work');
+    put(join(f.home, '.codex/config.toml'), 'model = "gpt-6.3-astra"\n');
+    put(join(codexSpace, 'config.toml'), 'model = "gpt-5.6-sol"\n');
+
+    const r = runSetup(f, join(src, 'setup'), ['--host', 'codex'], {
+      env: { CODEX_HOME: codexSpace, GSTACK_HOME: stateDir },
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('cannot activate custom CODEX_HOME');
+    expect(r.stderr).toContain('gpt-5.6-sol');
+    expect(r.stderr).toMatch(/codex\s+full\s+global\s+failed/);
+    expect(r.stderr).toContain('codex\\ \\$work');
+    expect(r.stderr).toContain('gstack\\ dir');
+    expect(existsSync(join(codexSpace, 'skills/gstack-review'))).toBe(false);
+    expect(registryRows(f, stateDir)).toEqual([]);
+  }, 120_000);
 
   test('an uninstalled host is dropped from the registry and an upgrade does not resurrect it', () => {
     const f = makeFixture();
@@ -150,13 +329,40 @@ describe.skipIf(process.platform === 'win32')('install ownership rules', () => {
     const set = spawnSync('bash', [join(loose, 'bin/gstack-config'), 'set', 'skill_prefix', 'false'], { cwd: f.dir, env: f.env, encoding: 'utf8', timeout: 30_000 });
     expect(set.stderr).toContain('relinking the installed skills failed');
   }, 90_000);
+
+  test('--refresh-registered from inside the checkout ignores its own .agents render and does not reinstall Codex (#4835)', () => {
+    const f = makeFixture();
+    const src = makeSource(f, join(f.home, '.claude/skills/gstack'));
+    expect(spawnSync('git', ['init', '-q', src], { env: f.env, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    for (const host of ['claude', 'codex']) expect(runSetup(f, join(src, 'setup'), ['--host', host]).status).toBe(0);
+    expect(existsSync(join(src, '.agents/skills/gstack/SKILL.md'))).toBe(true);
+    const file = join(f.home, '.gstack/installs.tsv');
+    put(file, readFileSync(file, 'utf8').split('\n').filter(l => !l.startsWith('codex\t')).join('\n'), 0o600);
+    rmSync(join(f.home, '.codex/skills'), { recursive: true, force: true });
+    const r = runSetup(f, join(src, 'setup'), ['--refresh-registered'], { cwd: src });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(existsSync(join(f.home, '.codex/skills')) ? readdirSync(join(f.home, '.codex/skills')).filter(n => n.startsWith('gstack')) : []).toEqual([]);
+    expect(registryRows(f).map(row => row[0])).toEqual(['claude']);
+    expect(r.stdout).not.toMatch(/^\s*codex\s/m);
+  }, 120_000);
+
+  test('--refresh-registered still discovers a project that vendored gstack at .agents/skills/gstack', () => {
+    const f = makeFixture();
+    const project = join(f.dir, 'proj');
+    mkdirSync(project, { recursive: true });
+    expect(spawnSync('git', ['init', '-q', project], { env: f.env, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    const vendored = makeSource(f, join(project, '.agents/skills/gstack'));
+    const r = runSetup(f, join(vendored, 'setup'), ['--refresh-registered'], { cwd: project });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(registryRows(f).filter(row => row[0] === 'codex').map(row => [row[1], row[5]])).toEqual([['project', realpathSync(vendored)]]);
+  }, 120_000);
 });
 
 describe.skipIf(process.platform === 'win32')('disabled_skills (#1206)', () => {
   test('set relinks Claude now, other hosts on refresh, keeps runtime files, and "" re-enables', () => {
     const f = makeFixture();
     const src = makeSource(f, join(f.home, '.claude/skills/gstack'));
-    for (const host of ['claude', 'codex']) expect(runSetup(f, join(src, 'setup'), ['--host', host, '--no-prefix']).status).toBe(0);
+    for (const host of ['claude', 'codex']) expect(runSetup(f, join(src, 'setup'), ['--host', host, '--no-prefix', '--pack', 'full']).status).toBe(0);
     const config = (...args: string[]) => spawnSync('bash', [join(src, 'bin/gstack-config'), 'set', 'disabled_skills', ...args], { cwd: f.home, env: f.env, encoding: 'utf8', timeout: 30_000 });
 
     const typo = config('make-pdff');
@@ -343,6 +549,29 @@ gstack_install_registry_rows | wc -l`;
     expect((lstatSync(join(state, 'installs.tsv')).mode & 0o777).toString(8)).toBe('600');
     expect(existsSync(join(state, 'installs.tsv.lock'))).toBe(false);
   }, 30_000);
+
+  test.skipIf(process.platform === 'win32')('known roots skip the checkout\'s own .agents render, through a symlinked path too, but keep a vendored copy (#4835)', () => {
+    const f = makeFixture();
+    const src = makeSource(f, join(f.dir, 'gstack'));
+    expect(spawnSync('git', ['init', '-q', src], { encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    mkdirSync(join(src, '.agents/skills/gstack'), { recursive: true });
+    symlinkSync(join(src, 'bin'), join(src, '.agents/skills/gstack/bin'));
+    symlinkSync(src, join(f.dir, 'via-link'));
+    const project = join(f.dir, 'proj');
+    mkdirSync(project, { recursive: true });
+    expect(spawnSync('git', ['init', '-q', project], { encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    makeSource(f, join(project, '.agents/skills/gstack'));
+    const roots = (cwd: string) => spawnSync('bash', ['-c', `. "${helper}"; gstack_install_known_roots`], { cwd, env: { ...process.env, HOME: f.home }, encoding: 'utf8', timeout: 30_000 });
+    for (const cwd of [src, join(f.dir, 'via-link'), join(src, 'bin')]) {
+      const r = roots(cwd);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).not.toContain('/.agents/skills/gstack');
+      expect(r.stdout).toContain('claude\tproject\t');
+    }
+    const r = roots(project);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain(`codex\tproject\t${project}/.agents/skills\t${project}/.agents/skills/gstack\n`);
+  });
 
   test('a path with a tab is refused instead of corrupting the table', () => {
     const f = makeFixture();

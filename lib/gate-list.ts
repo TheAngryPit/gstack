@@ -21,7 +21,7 @@
  * Rendered by bin/gstack-gate; rows land in decisions.jsonl (lib/headless-artifacts.ts).
  */
 import { createHash } from 'node:crypto';
-import { ownerWordsLine } from './autoplan-owner-text';
+import { ownerWordsLine, type OwnerLine } from './autoplan-owner-text';
 import type { DecisionRow } from './headless-artifacts';
 
 /** `changes_plan`: choosing this option is an accepted plan change (reopens its phase plus Eng, prints APPLY:). */
@@ -39,17 +39,17 @@ export interface GateItem {
   origin?: string;
   /** Advisory lines rendered under the item (PLAN_REALITY: a plan term with no number, arm list or rule body). */
   flags?: string[];
-  /** Answered at an earlier revision on an unchanged proposal from a phase that did not rerun. */
+  /** Answered at an earlier revision on an unchanged proposal from a phase that did not rerun, or an owner-page item the owner answered whose basis is unchanged. */
   carried?: { from: string; chosen: string; gate_rev: number };
   /** A round-cap item (lib/autoplan-budget.ts): `b` grants the phase one more round and reopens it. */
-  cap?: { phase: string; kind: 'deferred' | 'blocker' | 'delta'; ref?: string };
+  cap?: { phase: string; kind: 'deferred' | 'blocker' | 'delta'; ref?: string; /** A delta item for every phase revise `ref` passed at its cap; absent on a gate written with one delta item per phase. */ phases?: string[] };
   /** The buildGate branch that wrote it (lib/autoplan-gate.ts); `kind` alone mislabels disagreements and single-voice challenges. */
   item_class?: ItemClass;
   /** An open Critical or High finding (its ids, a paired twin included): `a` applies the reviewer's fix to the plan. */
   finding?: string[];
 }
 export type ItemClass = 'challenge2' | 'challenge1' | 'disagree' | 'agent' | 'cap_deferred' | 'cap_blocker' | 'cap_delta' | 'finding' | 'p1'
-  | 'proposal' | 'confirm_direction' | 'day_one' | 'cut' | 'cuts';
+  | 'proposal' | 'confirm_direction' | 'day_one' | 'cut' | 'cuts' | 'owner_words' | 'owner_choice';
 export interface GateList { schema_version: 1; run: string; gate_rev: number; items: GateItem[]; title?: string;
   /** Bumped by every `recommend`, so a `rec` relayed before it no longer matches `recHash`. */
   rec_rev?: number;
@@ -58,7 +58,9 @@ export interface GateList { schema_version: 1; run: string; gate_rev: number; it
   /** The plan's plain-language ask, read from the reviewed plan (lib/captain-brief.ts `buildEli5`); printed first. */
   eli5?: GateEli5;
   /** The plan's `### Owner's words` (lib/autoplan-owner-text.ts): the quotes a challenge must name to keep the plan's direction; `verified` when a recorded owner reply holds it. */
-  owner_words?: { status: 'ok' | 'malformed' | 'none'; quotes: Array<{ n: number; who: string; text: string; verified: boolean }>; reason?: string; fix?: string };
+  owner_words?: { status: 'ok' | 'malformed' | 'none'; quotes: Array<{ n: number; who: string; text: string; verified: boolean; ruling_verified?: boolean; line?: OwnerLine }>; reason?: string; fix?: string };
+  /** A first version (a Day one section or `--first-version`): the owner brief adds the gstack-first-use line. */
+  first_version?: boolean;
   /** The one-reviewer check of an unreviewed post-cap delta before a carry (lib/autoplan-carry.ts). */
   carry_check?: { attempt: string; model: string; verdict: 'passed' | 'failed' | 'unavailable'; max_severity: string; findings: number; at: string } }
 /** The captain approvals shape (crew/docs/captain.md § Approvals), section text taken from the reviewed plan; '' when absent. */
@@ -71,12 +73,21 @@ export interface ParsedReply {
   /** `rec`: the reply took the recommendations (any alias, with or without `except`). */
   mode?: 'rec' | 'as-is' | 'tokens';
   error?: 'GATE_REV_STALE' | 'GATE_REPLY_UNPARSED' | 'GATE_EMPTY';
+  /** True when the reply opened an `except`/`but` exception clause with no override tokens (truncated syntax, never free prose). */
+  incomplete?: boolean;
 }
 
 export const PAGE_SIZE = 7;
 /** Reply openers that take every recommendation: `rec` and its silent aliases. */
 const REC_ALIASES: string[][] = [['rec'], ['all'], ['approve', 'all'], ['accept', 'all'], ['take', 'all', 'recommendations'], ['do', 'it']];
 const ID_RE = /^[a-z]*[0-9]+$/;
+const DANGLING_EXCEPT_RE = /^(except|but)[.\u2026\u2014-]*$/;
+
+export function parseReplyDetail(parsed: Pick<ParsedReply, 'error' | 'incomplete' | 'unparsed'>): string {
+  if (parsed.error === 'GATE_EMPTY') return 'empty reply';
+  if (parsed.incomplete) return `incomplete exception list after ${parsed.unparsed.join(' ')}; expected at least one <id><option> override`;
+  return `unparsed: ${parsed.unparsed.join(', ')}`;
+}
 
 export function validateGateList(list: unknown): string[] {
   const problems: string[] = [];
@@ -209,8 +220,14 @@ export function parseReply(reply: string, list: GateList, gateRev?: number, prio
   else if (lead) { rec = true; rest = tokens.slice(lead.length); }
   else if (tokens[0] === 'as-is') { asIs = true; rest = tokens.slice(1); }
   if (rec || asIs) {
-    if (rest[0] === 'except') rest = rest.slice(1);
-    else if (rest.length > 0) return { ...base, unparsed: rest, error: 'GATE_REPLY_UNPARSED' };
+    if (rest[0] === 'except') {
+      rest = rest.slice(1);
+      if (rest.length === 0) return { ...base, unparsed: ['except'], error: 'GATE_REPLY_UNPARSED', incomplete: true };
+    } else if (rest.length === 1 && DANGLING_EXCEPT_RE.test(rest[0]!)) {
+      return { ...base, unparsed: rest, error: 'GATE_REPLY_UNPARSED', incomplete: true };
+    } else if (rest.length > 0) return { ...base, unparsed: rest, error: 'GATE_REPLY_UNPARSED' };
+  } else if ((tokens.length === 1 && DANGLING_EXCEPT_RE.test(tokens[0]!)) || (tokens.length === 2 && tokens[0] === 'defaults' && DANGLING_EXCEPT_RE.test(tokens[1]!))) {
+    return { ...base, unparsed: tokens, error: 'GATE_REPLY_UNPARSED', incomplete: true };
   }
   const overrides = new Map<string, string>();
   const unparsed: string[] = [];

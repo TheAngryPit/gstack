@@ -7,7 +7,7 @@
 
 import type { TabSession } from './tab-session';
 import type { BrowserManager } from './browser-manager';
-import { consoleBuffer, networkBuffer, dialogBuffer } from './buffers';
+import { consoleBuffer, networkBuffer, dialogBuffer, formatNetworkEntryLine } from './buffers';
 import type { Page, Frame } from 'playwright';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -20,7 +20,7 @@ export { validateReadPath } from './path-security';
 
 // Redaction patterns for sensitive cookie/storage values — exported for test coverage
 export const SENSITIVE_COOKIE_NAME = /(^|[_.-])(token|secret|key|password|credential|auth|jwt|session|csrf|sid)($|[_.-])|api.?key/i;
-export const SENSITIVE_COOKIE_VALUE = /^(eyJ|sk-|sk_live_|sk_test_|pk_live_|pk_test_|rk_live_|sk-ant-|ghp_|gho_|github_pat_|xox[bpsa]-|AKIA[A-Z0-9]{16}|AIza|SG\.|Bearer\s|sbp_)/;
+export const SENSITIVE_COOKIE_VALUE = /^(eyJ|sk-|sk_live_|sk_test_|pk_live_|pk_test_|rk_live_|sk-ant-|ghp_|gho_|github_pat_|xox[bpsa]-|AKIA[A-Z0-9]{16}|AIza|AQ\.|SG\.|Bearer\s|sbp_)/;
 
 /** Detect await keyword, ignoring comments. Accepted risk: await in string literals triggers wrapping (harmless). */
 export function hasAwait(code: string): boolean {
@@ -114,15 +114,27 @@ export function isSingleParenOrIifeExpression(code: string): boolean {
   return true;
 }
 
-/** Detect whether code needs a block wrapper {…} vs expression wrapper (…) inside an async IIFE. */
+function canParseJs(source: string): boolean {
+  try {
+    // Compile without invoking: parses JS identically in Bun and the Windows Node server-node.mjs bundle.
+    new Function('return ' + source);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Detect whether code needs a block wrapper {…} vs expression wrapper (…) inside an async IIFE.
+ * Parses the candidate inside both `(…)` and `[…]` so unbalanced `)` or `]` cannot break out
+ * of the wrapper and masquerade as a single expression.
+ */
 export function needsBlockWrapper(code: string): boolean {
-  const trimmed = code.trim();
-  if (isSingleParenOrIifeExpression(trimmed)) return false;
-  const clean = trimmed.replace(/;+\s*$/, '');
-  if (clean.split('\n').length > 1) return true;
-  if (/\b(const|let|var|function|class|return|throw|if|for|while|switch|try)\b/.test(clean)) return true;
-  if (clean.includes(';')) return true;
-  return false;
+  const clean = code.trim().replace(/;+\s*$/, '');
+  return !(
+    canParseJs(`(async()=>(\n${clean}\n))()`) &&
+    canParseJs(`(async()=>[\n${clean}\n])()`)
+  );
 }
 
 /** Wrap code for page.evaluate(), using async IIFE with block or expression body as needed. */
@@ -130,9 +142,11 @@ export function wrapForEvaluate(code: string): string {
   if (!hasAwait(code)) return code;
   const trimmed = code.trim();
   const cleanExpr = trimmed.replace(/;+\s*$/, '');
-  return needsBlockWrapper(trimmed)
-    ? `(async()=>{\n${code}\n})()`
-    : `(async()=>(${cleanExpr}))()`;
+  if (needsBlockWrapper(trimmed)) {
+    return `(async()=>{\n${code}\n})()`;
+  }
+  const oneLine = `(async()=>(${cleanExpr}))()`;
+  return canParseJs(oneLine) ? oneLine : `(async()=>(${cleanExpr}\n))()`;
 }
 
 /** Flags split out of `js`/`eval` args by parseOutArgs. */
@@ -271,7 +285,7 @@ export async function getCleanText(page: Page | Frame): Promise<string> {
  * Prevents cross-origin cookie exfiltration via `js document.cookie` or
  * similar when the agent navigates to an untrusted page.
  */
-function assertJsOriginAllowed(bm: BrowserManager, pageUrl: string): void {
+export function assertJsOriginAllowed(bm: BrowserManager, pageUrl: string): void {
   if (!bm.hasCookieImports()) return;
 
   let hostname: string;
@@ -295,6 +309,46 @@ function assertJsOriginAllowed(bm: BrowserManager, pageUrl: string): void {
       `This prevents cross-origin cookie exfiltration. Navigate to an imported domain or run without imported cookies.`
     );
   }
+}
+
+function resolveCurrentTabId(bm: BrowserManager | undefined, page: Page): number | undefined {
+  if (!bm) return undefined;
+  if (typeof bm.getTabIdForPage === 'function') {
+    const pageTabId = bm.getTabIdForPage(page);
+    if (pageTabId !== undefined) return pageTabId;
+  }
+  if (typeof bm.getActiveTabId === 'function') {
+    const active = bm.getActiveTabId();
+    if (active > 0) return active;
+  }
+  return undefined;
+}
+
+function isEntryForActiveTab(entryTabId: number | undefined, activeTabId: number | undefined): boolean {
+  return entryTabId === undefined || (activeTabId !== undefined && entryTabId === activeTabId);
+}
+
+function formatOtherTabsFooter(otherTabCount: number): string {
+  const noun = otherTabCount === 1 ? 'entry' : 'entries';
+  return `${otherTabCount} ${noun} on other tabs; pass --all-tabs`;
+}
+
+function filterEntriesByTab<T extends { tabId?: number }>(
+  allEntries: T[],
+  activeTabId: number | undefined,
+  allTabs: boolean,
+): { entries: T[]; otherTabCount: number } {
+  if (allTabs) return { entries: allEntries, otherTabCount: 0 };
+  const entries: T[] = [];
+  let otherTabCount = 0;
+  for (const e of allEntries) {
+    if (isEntryForActiveTab(e.tabId, activeTabId)) {
+      entries.push(e);
+    } else {
+      otherTabCount++;
+    }
+  }
+  return { entries, otherTabCount };
 }
 
 export async function handleReadCommand(
@@ -460,26 +514,33 @@ export async function handleReadCommand(
     }
 
     case 'console': {
-      if (args[0] === '--clear') {
-        consoleBuffer.clear();
+      const flags = new Set(args);
+      const allTabs = flags.has('--all-tabs');
+      const activeTabId = resolveCurrentTabId(bm, page);
+      if (flags.has('--clear')) {
+        if (allTabs) {
+          consoleBuffer.clear();
+        } else {
+          consoleBuffer.deleteWhere(e => isEntryForActiveTab(e.tabId, activeTabId));
+        }
         return 'Console buffer cleared.';
       }
-      const entries = args[0] === '--errors'
+      const errorsOnly = flags.has('--errors');
+      const baseEntries = errorsOnly
         ? consoleBuffer.toArray().filter(e => e.level === 'error' || e.level === 'warning')
         : consoleBuffer.toArray();
-      if (entries.length === 0) return args[0] === '--errors' ? '(no console errors)' : '(no console messages)';
-      return entries.map(e =>
-        `[${new Date(e.timestamp).toISOString()}] [${e.level}] ${e.text}`
-      ).join('\n');
+      const { entries, otherTabCount } = filterEntriesByTab(baseEntries, activeTabId, allTabs);
+      const body = entries.length === 0
+        ? (errorsOnly ? '(no console errors)' : '(no console messages)')
+        : entries.map(e =>
+            `[${new Date(e.timestamp).toISOString()}] [${e.level}] ${e.text}`
+          ).join('\n');
+      return otherTabCount > 0 ? `${body}\n${formatOtherTabsFooter(otherTabCount)}` : body;
     }
 
     case 'network': {
-      if (args[0] === '--clear') {
-        networkBuffer.clear();
-        return 'Network buffer cleared.';
-      }
-
-      // Network capture extensions
+      // Leading subcommands take positional arguments (e.g. --filter '--clear' or export path);
+      // dispatch them before scanning metadata flags so their values cannot trigger --clear.
       if (args[0] === '--capture') {
         const {
           startCapture, stopCapture, getCaptureListener, isCaptureActive,
@@ -516,27 +577,50 @@ export async function handleReadCommand(
         return `Exported ${count} captured responses to ${exportPath}`;
       }
 
-      if (args[0] === '--bodies') {
+      const flags = new Set(args);
+      const allTabs = flags.has('--all-tabs');
+      const activeTabId = resolveCurrentTabId(bm, page);
+      if (flags.has('--clear')) {
+        if (allTabs) {
+          networkBuffer.clear();
+        } else {
+          networkBuffer.deleteWhere(e => isEntryForActiveTab(e.tabId, activeTabId));
+        }
+        return 'Network buffer cleared.';
+      }
+
+      if (flags.has('--bodies')) {
         const { getCaptureBuffer } = await import('./network-capture');
         return getCaptureBuffer().summary();
       }
 
-      // Default: show request metadata
-      if (networkBuffer.length === 0) return '(no network requests)';
-      return networkBuffer.toArray().map(e =>
-        `${e.method} ${e.url} → ${e.status || 'pending'} (${e.duration || '?'}ms, ${e.size || '?'}B)`
-      ).join('\n');
+      // Default: show request metadata (active tab + untagged, or all tabs with --all-tabs)
+      const { entries, otherTabCount } = filterEntriesByTab(networkBuffer.toArray(), activeTabId, allTabs);
+      const body = entries.length === 0
+        ? '(no network requests)'
+        : entries.map(e => formatNetworkEntryLine(e)).join('\n');
+      return otherTabCount > 0 ? `${body}\n${formatOtherTabsFooter(otherTabCount)}` : body;
     }
 
     case 'dialog': {
-      if (args[0] === '--clear') {
-        dialogBuffer.clear();
+      const flags = new Set(args);
+      const allTabs = flags.has('--all-tabs');
+      const activeTabId = resolveCurrentTabId(bm, page);
+      if (flags.has('--clear')) {
+        if (allTabs) {
+          dialogBuffer.clear();
+        } else {
+          dialogBuffer.deleteWhere(e => isEntryForActiveTab(e.tabId, activeTabId));
+        }
         return 'Dialog buffer cleared.';
       }
-      if (dialogBuffer.length === 0) return '(no dialogs captured)';
-      return dialogBuffer.toArray().map(e =>
-        `[${new Date(e.timestamp).toISOString()}] [${e.type}] "${e.message}" → ${e.action}${e.response ? ` "${e.response}"` : ''}`
-      ).join('\n');
+      const { entries, otherTabCount } = filterEntriesByTab(dialogBuffer.toArray(), activeTabId, allTabs);
+      const body = entries.length === 0
+        ? '(no dialogs captured)'
+        : entries.map(e =>
+            `[${new Date(e.timestamp).toISOString()}] [${e.type}] "${e.message}" → ${e.action}${e.response ? ` "${e.response}"` : ''}`
+          ).join('\n');
+      return otherTabCount > 0 ? `${body}\n${formatOtherTabsFooter(otherTabCount)}` : body;
     }
 
     case 'is': {
@@ -595,7 +679,7 @@ export async function handleReadCommand(
       }));
       // Redact values that look like secrets (tokens, keys, passwords, JWTs)
       const SENSITIVE_KEY = /(^|[_.-])(token|secret|key|password|credential|auth|jwt|session|csrf)($|[_.-])|api.?key/i;
-      const SENSITIVE_VALUE = /^(eyJ|sk-|sk_live_|sk_test_|pk_live_|pk_test_|rk_live_|sk-ant-|ghp_|gho_|github_pat_|xox[bpsa]-|AKIA[A-Z0-9]{16}|AIza|SG\.|Bearer\s|sbp_)/;
+      const SENSITIVE_VALUE = /^(eyJ|sk-|sk_live_|sk_test_|pk_live_|pk_test_|rk_live_|sk-ant-|ghp_|gho_|github_pat_|xox[bpsa]-|AKIA[A-Z0-9]{16}|AIza|AQ\.|SG\.|Bearer\s|sbp_)/;
       const redacted = JSON.parse(JSON.stringify(storage));
       for (const storeType of ['localStorage', 'sessionStorage'] as const) {
         const store = redacted[storeType];

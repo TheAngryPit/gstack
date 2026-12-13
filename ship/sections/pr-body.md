@@ -68,7 +68,7 @@ then return here for a new lookup and a fresh body before publishing.
 ### Issue links
 
 Run `~/.claude/skills/gstack/bin/gstack-issue-links --base <base> --out .gstack/tmp/issues.json`, adding
-`--issue <n>` per issue the user named as fixed and `--ci-run <id>` per failing CI run. Interactive:
+`--issue <n>` per issue the user named as fixed, `--ci-run <id>` per failing CI run, and `--host <platform>` only if auto-detection stops on an unrecognized host (on GitLab, add `--no-auto-links`). Interactive:
 ask once about its `(promote: fix #N)` references (each `fix #<n>` reply adds `--issue <n>`), and add
 `--supersedes <n>`/`--credit <n>` for a `Related:` PR only when the owner confirms; rerun after any change.
 The completion message lists unpromoted candidates, `Related:` lines and any `ISSUE_LOOKUP_FAILED`.
@@ -97,7 +97,7 @@ serves); and what the reader has to do, or "Nothing to do".>
 and what they get now; themes from `git log origin/<base>..HEAD --oneline` after that,
 minus VERSION/CHANGELOG bookkeeping. Never an inventory or a commit list. BAD: "Adds
 gstack-prose-lint, wires Steps 13 and 19, refreshes the goldens." GOOD: "Nobody reads a
-CHANGELOG entry twice, so autopilot words shipped every release. /ship now lints the entry
+CHANGELOG entry twice, so autopilot words shipped every release. /gstack-ship now lints the entry
 before the commit and names each line to rewrite.">
 
 ## Blast radius
@@ -117,6 +117,9 @@ details for cards whose file type has no known comment syntax.>
 <One line per Step 5 lane: "Tests ran: <lane> N" from its receipt's `tests_ran`, or
 "Tests ran: <lane> count unavailable" when the runner summary was not recognised. A
 ZERO-RUN lane never reaches this body unresolved.>
+<If a `.gstack/e2e.json` suite ran in Step 5, append the output of
+`~/.claude/skills/gstack/bin/gstack-e2e-receipt summarize <verified-receipt.json> --head HEAD`
+bound to the verified Step 5 receipt path and digest (never re-resolved from a mutable pointer).>
 
 ## Pre-Landing Review
 <findings from Step 9 code review in plain words, or "No issues found."; link long review output instead of pasting it.>
@@ -139,7 +142,7 @@ proof, fixes and blocked/inconclusive/not-run coverage. Never present stale or
 unavailable results as passing.>
 
 ## Design Review
-<If design review ran: "Design Review: static (no preview declared). Design-lite: N findings — M auto-fixed, K skipped. AI Slop: clean/N issues." The receipt's `design` field says the same; no rendered /design-review runs inside /ship yet.>
+<If design review ran: "Design Review: static (no preview declared). Design-lite: N findings — M auto-fixed, K skipped. AI Slop: clean/N issues." The receipt's `design` field says the same; no rendered /design-review runs inside /gstack-ship yet.>
 <Detector: "clean" | "N findings (rule-id, rule-id)" | "not installed" | "not cached" | "off" — the state the probe printed; rule ids and counts only, finding text and snippets never reach the PR body.>
 <If no frontend files changed: "No frontend files changed — design review skipped.">
 
@@ -252,19 +255,23 @@ per-lane counts (`{"<lane>":{"pass":N,"fail":N,"skip":N}}`) to
 rm .gstack/tmp/review-loop.json 2>/dev/null || true
 NS=$(~/.claude/skills/gstack/bin/gstack-no-stop list | sed -n 's/^NO_STOP_FILE: //p'); [ -s "$NS" ] || NS=
 ~/.claude/skills/gstack/bin/gstack-review-scope summary --since "$REVIEW_SINCE" --no-ledger --out .gstack/tmp/review-loop.json &&
-~/.claude/skills/gstack/bin/gstack-ship-receipt write --pr <pr-number> --run <SESSION_ID> --base <base> --gate @.gstack/tmp/ship-gate.json --pregate .gstack/tmp/pregate.json --issues @.gstack/tmp/issues.json --review-loop @.gstack/tmp/review-loop.json --docs @.gstack/tmp/docs-audit.json $([ -s .gstack/tmp/targeted.json ] && echo --review-targeted @.gstack/tmp/targeted.json) ${NS:+--no-stop "@$NS"} --body "$PR_BODY_FILE"
+~/.claude/skills/gstack/bin/gstack-ship-receipt write --pr <pr-number> --run <SESSION_ID> --base <base> --gate @.gstack/tmp/ship-gate.json --pregate .gstack/tmp/pregate.json --issues @.gstack/tmp/issues.json --review-loop @.gstack/tmp/review-loop.json --docs @.gstack/tmp/docs-audit.json $([ -s .gstack/tmp/targeted.json ] && echo --review-targeted @.gstack/tmp/targeted.json) $([ -s .gstack/tmp/outside-voice.json ] && echo --outside-voice @.gstack/tmp/outside-voice.json) ${NS:+--no-stop "@$NS"} --body "$PR_BODY_FILE"
 ```
 
-If write refuses `review_targeted` for a docs claim added after the read, or after a granted fix round (add its `--grant`), rerun Step 9's plan with `--range-base <its head>
+`--outside-voice` binds the record a clean `verify --outside-voice-out` saved (crew/docs/troubleshooting.md#outside-voice-record-withheld).
+
+If write refuses `review_targeted` for a docs claim added after the read, rerun Step 9's plan with `--range-base <its head>
 --targeted-ran <its targeted_patch_id>`; on `NEXT: targeted`, run that one reader (`pass`, its voices stage,
 `verify --targeted-out .gstack/tmp/targeted.json`) and write again.
+If write refuses `RECEIPT_DOCS_AUDIT_READ` (Step 14.5 edited a doc the review read), run its one scoped reader without asking:
+it is not a review round and needs no ruling. Give one reader the packet it names, save the clean record it prints the
+shape of outside the worktree, and write again with `--docs-audit-read <record>`; a finding goes to the lane's Captain.
 A Step 5 red-base pause adds `--base-red <pause file>` (a conditional receipt the queue
 refuses, `QUEUE_RECEIPT_CONDITIONAL`). `--docs` reads the record Step 14.5 saved (`{status, scope[, exception]}`): the
 receipt carries it as `docs`, and a `blocked` status without the owner's exception,
 or a body missing the exception line, is `DOCS_AUDIT_BLOCKED` with nothing written.
-When the owner accepted a stop after a fix-check edit, add
-`--review-loop-exception @<file>` (`{accepted_by, date, via, reason, fix_check: {head, findings}}`)
-and put its printed `Review-loop exception:` line in the body; never a prose line under `REVIEW_LOOP:`.
+There is no review-loop exception (GST-3562 part 4). After the round cap, a blocker goes to the lane's Captain,
+whose ruling is a ruled note (below); never a prose line under `REVIEW_LOOP:`.
 A finding the owner rules a disclosed note instead of a fix is closed only by the owner's
 `gstack-approvals rule`, recorded outside this run, never by this run or a review-log field
 (docs/ship-policy.md#ruled-notes); the receipt lists each one as `ruled_notes`.
@@ -285,7 +292,7 @@ Add `--receipt .gstack/tmp/tree-receipt.json` only when Step 16 wrote it (gate-a
 New PR/MR: omit `--pr`, then rerun with the number after creation and repost the body.
 Its `SHIP_RECEIPT:` line opens the completion message. The posted receipt is what
 `gstack-ship-queue ready`, `train build` and `verify --train` require (`QUEUE_RECEIPT_MISSING`,
-`QUEUE_RECEIPT_STALE`, no flag around them), so /ship runs before every READY and after any
+`QUEUE_RECEIPT_STALE`, no flag around them), so /gstack-ship runs before every READY and after any
 push. `RECEIPT_INVALID` names the bad
 field: fix that input file and rerun; nothing was written. `ISSUE_LINKS_MISSING`: add
 the named line under `## Issues` and rerun. `PREGATE_STALE` means rerun
@@ -330,7 +337,10 @@ TITLE_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<tit
 With open gate findings the same command carries `--draft` before `--title-file`.
 
 Branch on the exit code of either block:
-- **0** posted. Remove `$PR_BODY_FILE` and the title file.
+- **0** posted. If `pr-body` printed `kept` sections, open each in the PR: keep one a person
+  wrote. One an earlier /gstack-ship run wrote is stale: put the live body (it keeps the run history)
+  minus those sections in `$PR_BODY_FILE`. Read the live body again: if it changed, stop and report;
+  else rerun the body command with `--replace`. When unsure, keep it and name it in Step 22's report. Then remove `$PR_BODY_FILE` and the title file.
 - **4** nothing was posted, title and body checked in one pass. For each `PLAIN_TITLE:` line, rewrite the
   title file's front the way it says (Step 18 item 5); for each `PLAIN_BODY:` line, rewrite `$PR_BODY_FILE`
   the way it says (docs/troubleshooting.md#plain-body-refused). Then rerun the same block.

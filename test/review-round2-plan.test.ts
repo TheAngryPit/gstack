@@ -114,14 +114,17 @@ describe('GST-3187: a plan that would ship unreviewed commits refuses instead of
     expect(plan.stdout).not.toContain('NEXT: done');
   }, 180_000);
 
-  // Value: protects=the refusal fires only on unreviewed commits: no commit since the reviewed head is still done, and a flagged
+  // Value: protects=the refusal fires only on unreviewed commits: no commit since the reviewed head is still not refused (on gate class Step 11's voices come first, HARN-92), and a flagged
   //   below-floor fix still plans its fix-check; fails_when=the guard refuses a clean pass 1 or a flagged fix;
   //   seam=gstack-review-plan; no_claim=the fix-check's verdict
   test('no commit since the reviewed head is done, and a flagged fix plans its review', () => {
     const f = fixture();
     const clean = f.run(PLAN, ['--base', 'main', '--pass', '1', '--last', 'full', '--range-base', f.pass1]);
     expect(clean.status, clean.stderr).toBe(0);
-    expect(clean.stdout).toContain('NEXT: done (the step applied no edits)');
+    expect(clean.stdout).toContain("NEXT: voices (gate class: Step 11's voices (adversarial, outside, targeted) run before the loop is done, then ask again with --adversarial-ran (the step applied no edits))");
+    const afterVoices = f.run(PLAN, ['--base', 'main', '--pass', '1', '--last', 'full', '--adversarial-ran', '--range-base', f.pass1]);
+    expect(afterVoices.status, afterVoices.stderr).toBe(0);
+    expect(afterVoices.stdout).toContain('NEXT: done (the step applied no edits)');
     f.commit({ 'src/b.ts': 'export const b = 3;\n' }, 'fix: b');
     const flagged = f.run(PLAN, ['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', f.pass1]);
     expect(flagged.status, flagged.stderr).toBe(0);
@@ -130,12 +133,13 @@ describe('GST-3187: a plan that would ship unreviewed commits refuses instead of
 });
 
 describe('GST-3187: nextStep counts a gate-class fix as an edit', () => {
-  // Value: protects=--touched-gate alone after a full pass plans the full pass on the range, and at the cap it stops for the
-  //   owner; fails_when=loopStep's fix test ignores touchedGate (it returned done "the step applied no edits");
+  // Value: protects=--touched-gate alone after a full pass plans the full pass on the range, at the cap it gets the read-only
+  //   full review of the final head (GST-3562 A), and after that it stops for the lane's Captain; fails_when=loopStep's fix test ignores touchedGate (it returned done "the step applied no edits");
   //   seam=nextStep; no_claim=the gate-class voices' ordering, which GST-967's cases cover
   test('--touched-gate with no other fix flag is a fix', () => {
     expect(nextStep({ fullPasses: 1, last: 'full', touchedGate: true })).toMatchObject({ step: 'full', reason: 'a fix touched a gate-class path: full pass on the range' });
-    expect(nextStep({ fullPasses: FULL_PASS_CAP, last: 'full', touchedGate: true }).step).toBe('stop');
+    expect(nextStep({ fullPasses: FULL_PASS_CAP, last: 'full', touchedGate: true })).toMatchObject({ step: 'full', reason: expect.stringContaining('read-only final review (R51)') });
+    expect(nextStep({ fullPasses: FULL_PASS_CAP + 1, last: 'full', touchedGate: true }).step).toBe('stop');
     expect(nextStep({ fullPasses: 1, last: 'full' })).toMatchObject({ step: 'done', reason: 'the step applied no edits' });
   });
 });

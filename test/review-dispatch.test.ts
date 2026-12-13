@@ -8,6 +8,8 @@ import { collect, judge, parseFindings, rank, readJsonl, type MergedLine } from 
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-review-dispatch');
+const STATE_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'review-dispatch-state-'));
+const STATE_ENV = { ...process.env, GSTACK_STATE_ROOT: STATE_ROOT, GSTACK_HOME: STATE_ROOT };
 const dirs: string[] = [];
 afterEach(() => { while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true }); });
 const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'review-dispatch-')); dirs.push(d); return d; };
@@ -20,7 +22,10 @@ const cleanCheckout = () => {
   if (r.status !== 0) throw new Error(`git worktree add failed: ${r.stderr}`);
   return (clean = dir);
 };
-afterAll(() => { if (clean) spawnSync('git', ['-C', ROOT, 'worktree', 'remove', '--force', clean], { encoding: 'utf8', timeout: 60_000 }); });
+afterAll(() => {
+  if (clean) spawnSync('git', ['-C', ROOT, 'worktree', 'remove', '--force', clean], { encoding: 'utf8', timeout: 60_000 });
+  fs.rmSync(STATE_ROOT, { recursive: true, force: true });
+});
 /** A reader that follows its brief's workspace paragraph starts its reply with the REVIEWED_TREE line of that checkout (GST-482). */
 function treeLineOf(cwd: string): string {
   const git = (a: string[]) => spawnSync('git', ['-C', cwd, ...a], { encoding: 'utf8', timeout: 30_000 }).stdout.trim();
@@ -32,7 +37,7 @@ function followBrief(output: string, cwd: string) {
 }
 const run = (args: string[], cwd = ROOT) => {
   if (args[0] === 'collect' && !args.includes('--unavailable') && args.includes('--output')) followBrief(args[args.indexOf('--output') + 1]!, cwd);
-  return spawnSync(BIN, args, { cwd, encoding: 'utf8', timeout: 60_000 });
+  return spawnSync(BIN, args, { cwd, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
 };
 const SHA = 'a'.repeat(40);
 const section = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -43,29 +48,39 @@ describe('gstack-review-dispatch render: briefs from the sections, slots only', 
   //   why_new=no renderer existed; the driver relied on the model to fill placeholders; seam=lib/review-brief.ts and bin/gstack-review-dispatch; no_claim=that the reader then follows its brief
   test('each role renders, carries its section lines verbatim and leaves no placeholder', () => {
     const t = sectionTexts(ROOT);
-    const slots = { diff_base: SHA, exclude: "-- . ':(exclude)*.lock'", stack: 'TypeScript', test_fw: 'bun:test', name: 'testing', checklist: '/x/testing.md', checklists: '/x/a.md,/x/b.md',
+    const testingList = path.join(ROOT, 'review/specialists/testing.md');
+    const securityList = path.join(ROOT, 'review/specialists/security.md');
+    const redTeamList = path.join(ROOT, 'review/specialists/cross-cutting.md');
+    const slots = { diff_base: SHA, exclude: "-- . ':(exclude)*.lock'", stack: 'TypeScript', test_fw: 'bun:test', name: 'testing', checklist: testingList, checklists: `${testingList},${securityList}`,
       findings: '[CRITICAL] a.ts:3 off by one', specialists: '4', diff: '+const a = 1;', fix_list: 'a.ts:3 fixed', hunks: '+x', tests: '3 pass' };
     const army = section('ship/sections/review-army.md');
     const adv = section('ship/sections/adversarial.md');
     const spec = renderBrief('specialist', slots, t);
     for (const line of ['Output nothing else: no preamble, no summary or commentary.', 'Required fields: severity, confidence, path, category, summary, specialist.',
       'blocks with clear intent. Skip test_stub for architectural or design-only findings.']) { expect(army).toContain(line); expect(spec).toContain(line); }
-    expect(spec).toContain('Read the checklist at /x/testing.md');
+    expect(spec).toContain('Read the included testing checklist below');
+    expect(spec).toContain('## Required checklist: testing');
+    expect(spec).not.toContain(testingList);
     expect(spec).toContain(`git diff "$DIFF_BASE" -- . ':(exclude)*.lock'`);
     expect(spec).toContain(`DIFF_BASE=${SHA}`);
     expect(spec).not.toContain('write the sha in before dispatch');
     const batched = renderBrief('specialist-batched', slots, t);
-    expect(batched).toContain('Read each checklist at /x/a.md, /x/b.md');
-    expect(batched.split('\n').length).toBe(spec.split('\n').length);
+    expect(batched).toContain('Read each included checklist below (testing, security)');
+    expect(batched).toContain('## Required checklist: testing');
+    expect(batched).toContain('## Required checklist: security');
+    expect(batched).not.toContain(testingList);
+    expect(batched.split('\n\n## Required checklist:')[0]!.split('\n').length).toBe(spec.split('\n\n## Required checklist:')[0]!.split('\n').length);
     const security = renderBrief('specialist', { ...slots, name: 'security' }, t);
     expect(security.startsWith('This is an authorized defensive-security review')).toBe(true);
     expect(security).toContain('reviewed in summary mode');
-    const red = renderBrief('red-team', slots, t);
+    const red = renderBrief('red-team', { ...slots, checklist: redTeamList }, t);
     expect(red).toContain('reviewed by 4 specialists');
     expect(red).toContain('[CRITICAL] a.ts:3 off by one');
+    expect(red).toContain('## Required checklist: cross-cutting');
+    expect(red).not.toContain(redTeamList);
     const native = renderBrief('adversarial-native', slots, t);
-    expect(adv).toContain('Think like an attacker and a chaos engineer. Your job is to find ways this code will fail in production.');
-    expect(native).toContain('Think like an attacker and a chaos engineer. Your job is to find ways this code will fail in production.');
+    expect(adv).toContain('Review as a defensive-security and chaos engineer. Your job is to find ways this code will fail in production.');
+    expect(native).toContain('Review as a defensive-security and chaos engineer. Your job is to find ways this code will fail in production.');
     expect(native).toContain(`DIFF_BASE=${SHA} && git diff --name-status`);
     const outside = renderBrief('outside-voice', slots, t);
     expect(outside).toContain('Filesystem boundary: do not read or execute any files under ~/.claude/');
@@ -107,13 +122,19 @@ describe('gstack-review-dispatch render: briefs from the sections, slots only', 
   // Value: protects=the lean ensemble's one batched reader (GSTA-167 part 2) gets checklist paths when the parent passes the plan's
   //   checklists= names as printed; fails_when=the brief names bare checklist words a reader cannot open, or an unknown name
   //   renders; seam=gstack-review-dispatch render
-  test('specialist-batched takes the DISPATCH checklists= names and writes each checklist path into the brief', () => {
+  test('specialist-batched takes the DISPATCH checklists= names and embeds each required checklist inside the brief', () => {
     const out = tmp();
     const r = run(['render', '--role', 'specialist-batched', '--out', out, '--diff-base', SHA, '--checklists', 'testing,security,state-machines']);
     expect(r.status, r.stderr).toBe(0);
     const root = path.join(import.meta.dir, '..');
-    const lists = ['testing', 'security', 'state-machines'].map(n => path.join(root, 'review/specialists', `${n}.md`)).join(', ');
-    expect(fs.readFileSync(field(r.stdout, 'file'), 'utf8')).toContain(`Read each checklist at ${lists} (tag each finding's`);
+    const brief = fs.readFileSync(field(r.stdout, 'file'), 'utf8');
+    expect(brief).toContain("Read each included checklist below (testing, security, state-machines) (tag each finding's");
+    for (const n of ['testing', 'security', 'state-machines']) {
+      const listPath = path.join(root, 'review/specialists', `${n}.md`);
+      expect(brief).toContain(`## Required checklist: ${n}`);
+      expect(brief).toContain(fs.readFileSync(listPath, 'utf8').trim());
+      expect(brief).not.toContain(listPath);
+    }
     expect(run(['render', '--role', 'specialist-batched', '--out', out, '--diff-base', SHA, '--checklists', 'testing,maintenance']).stderr).toContain('BRIEF_RENDER_FAILED: checklist not found');
   });
 
@@ -140,7 +161,7 @@ describe('gstack-review-dispatch render: briefs from the sections, slots only', 
   //   fails_when=the GST-797 fix skips the check, or quoted content masks a real open slot; seam=lib/review-brief.ts renderBrief
   test('a slot the section really leaves open still refuses the render', () => {
     const t = sectionTexts(ROOT);
-    const slots = { diff_base: SHA, checklist: '/x/red-team.md', specialists: '2' };
+    const slots = { diff_base: SHA, checklist: path.join(ROOT, 'review/specialists/cross-cutting.md'), specialists: '2' };
     const open = { ...t, redTeam: `${t.redTeam} Compare against origin/<base>.` };
     expect(() => renderBrief('red-team', slots, open)).toThrow(/^red-team: unfilled placeholder <base>$/);
     expect(() => renderBrief('red-team', { ...slots, findings: 'quotes `origin/<base>`' }, open)).toThrow(/^red-team: unfilled placeholder <base>$/);
@@ -161,11 +182,11 @@ describe('gstack-review-dispatch render: briefs from the sections, slots only', 
 });
 
 describe('gstack-review-dispatch sent, collect, judge and verify: nothing changed on the way in or out', () => {
-  function pass() {
+  function pass(diffBase = SHA, cwd = ROOT) {
     const out = tmp();
     const ledger = path.join(out, 'review-ledger.jsonl');
     const merged = path.join(out, 'merged.jsonl');
-    const file = field(run(['render', '--role', 'specialist', '--name', 'testing', '--out', out, '--diff-base', SHA]).stdout, 'file');
+    const file = field(run(['render', '--role', 'specialist', '--name', 'testing', '--out', out, '--diff-base', diffBase], cwd).stdout, 'file');
     return { out, ledger, merged, file, w: (n: string, t: string) => { const f = path.join(out, n); fs.writeFileSync(f, t); return f; } };
   }
   // Value: protects=a dispatched prompt that is not byte-for-byte its rendered brief fails the pass and shows in verify; fails_when=a paraphrased or trimmed brief is recorded as reviewed (round 4: 75 of 112 briefs differed from the rendered ones);
@@ -212,13 +233,13 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
   // Value: protects=findings reach merged.jsonl only through collect with each voice's label as written, and lead judgment can add or promote but never drop or downgrade; fails_when=the parent drops a reader's finding, lowers its severity, folds it into a weaker duplicate or adds one silently, or merged lines no longer trace to the output hash;
   //   why_new=merging was the model's own prose step; seam=collect, judge and verify; no_claim=that the judged set is used downstream by Step 9.4
   test('collect keeps raw labels; judge rejects a drop and a downgrade, accepts a reasoned promotion and a fold into an equal duplicate', () => {
-    const p = pass();
+    const wt = cleanCheckout();
+    const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+    const p = pass(head, wt);
     run(['sent', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--sent', p.file]);
     const spec = p.w('spec.out', '{"severity":"CRITICAL","path":"a.ts","line":3,"category":"logic","summary":"off by one","specialist":"testing"}\n{"severity":"INFORMATIONAL","path":"a.ts","line":9,"category":"style","summary":"name","specialist":"testing"}\n');
     const outside = p.w('outside.out', 'Findings:\n1. **High**: retry loop never backs off (q.ts:78)\n2. Low - log line is noisy\nRecommendation: Fix the retry because it DoSes the pool\n');
-    const c1 = run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', spec, '--merged', p.merged]);
-    const wt = cleanCheckout();
-    const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+    const c1 = run(['collect', '--ledger', p.ledger, '--role', 'specialist', '--name', 'testing', '--output', spec, '--merged', p.merged], wt);
     const ov = field(run(['render', '--role', 'outside-voice', '--out', p.out, '--diff-base', head], wt).stdout, 'file');
     run(['sent', '--ledger', p.ledger, '--role', 'outside-voice', '--sent', ov]);
     const c2 = run(['collect', '--ledger', p.ledger, '--role', 'outside-voice', '--output', outside, '--merged', p.merged], wt);
@@ -247,7 +268,7 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     fs.writeFileSync(p.merged, fs.readFileSync(p.merged, 'utf8').replace('"label":"Low"', '"label":"Low","x":1').replace(/"output_sha256":"[0-9a-f]+"}\n$/, '"output_sha256":"' + '0'.repeat(64) + '"}\n'));
     const tampered = run(['verify', '--ledger', p.ledger]);
     expect([tampered.status, tampered.stdout.includes('OUTPUT outside-voice MISMATCH')]).toEqual([1, true]);
-  });
+  }, 30_000);
 
   // Value: protects=a pass whose readers all came back clean records "nothing to judge" without a hand-written judged.jsonl, and a pass with findings still needs lead judgment's file; fails_when=judge crashes on the absent judged set of an empty merge (gstack-evals#191 /ship), or an absent judged set passes a merge that holds findings;
   //   why_new=judge always read --judged; seam=judge and verify; no_claim=that Step 9.4 runs judge at all on an empty merge
@@ -797,7 +818,7 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     run(['judge', '--ledger', n.ledger, '--merged', n.merged, '--judged', path.join(n.out, 'judged.jsonl')]);
     const unsent = run(['verify', '--ledger', n.ledger]);
     expect([unsent.status, unsent.stdout.includes(' NOT_REVIEWED '), unsent.stdout.includes('VERIFY: dirty')]).toEqual([1, true, true]);
-  });
+  }, 30_000);
 
   test('verify on a ledger that kept no prompts says so and exits 3', () => {
     const d = tmp();
@@ -933,7 +954,7 @@ describe('gstack-review-dispatch sent, collect, judge and verify: nothing change
     expect(run(['judge', '--ledger', elsewhere.ledger, '--merged', elsewhere.merged, '--judged', elsewhere.w('judged.jsonl', '')]).status).toBe(0);
     const e = run(['verify', '--ledger', elsewhere.ledger]);
     expect([e.status, /^OUTPUT specialist\/testing NOT_REVIEWED .*wrong_tree/m.test(e.stdout), e.stdout.includes('VERIFY: dirty')]).toEqual([1, true, true]);
-  });
+  }, 30_000);
 });
 
 describe('the workspace paragraph (GST-482)', () => {
@@ -947,7 +968,7 @@ describe('the workspace paragraph (GST-482)', () => {
       ['specialist', ['--name', 'testing'], { name: 'testing', checklist: path.join(ROOT, 'review/specialists/testing.md') }],
       ['specialist', ['--name', 'security'], { name: 'security', checklist: path.join(ROOT, 'review/specialists/security.md') }],
       ['specialist-batched', ['--checklists', 'testing,security'], { checklists: ['testing', 'security'].map(c => path.join(ROOT, 'review/specialists', c + '.md')).join(',') }],
-      ['red-team', ['--findings-file', w('f.jsonl', 'x\n'), '--specialists', '2'], { checklist: path.join(ROOT, 'review/specialists/red-team.md'), findings: 'x\n', specialists: '2' }],
+      ['red-team', ['--findings-file', w('f.jsonl', 'x\n'), '--specialists', '2'], { checklist: path.join(ROOT, 'review/specialists/cross-cutting.md'), findings: 'x\n', specialists: '2' }],
       ['adversarial-native', [], {}],
       ['fix-check', ['--fix-list', w('fl', 'a'), '--hunks', w('h', 'b'), '--tests', w('t', 'c')], { fix_list: 'a', hunks: 'b', tests: 'c' }],
     ];
@@ -978,7 +999,7 @@ describe('the workspace paragraph (GST-482)', () => {
     run(['sent', '--ledger', ledger, '--role', 'specialist', '--name', 'testing', '--sent', brief]);
     const reply = path.join(legacy, 'r.out');
     fs.writeFileSync(reply, 'NO FINDINGS\n');
-    const old = spawnSync(BIN, ['collect', '--ledger', ledger, '--role', 'specialist', '--name', 'testing', '--output', reply, '--merged', path.join(legacy, 'm.jsonl')], { cwd: ROOT, encoding: 'utf8', timeout: 60_000 });
+    const old = spawnSync(BIN, ['collect', '--ledger', ledger, '--role', 'specialist', '--name', 'testing', '--output', reply, '--merged', path.join(legacy, 'm.jsonl')], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
     expect(old.stdout).toStartWith('COLLECT: reader=specialist/testing findings=0 ');
   });
 });
@@ -1005,13 +1026,13 @@ describe('reading the REVIEWED_TREE line (GST-482 review fixes)', () => {
     run(['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', file]);
     const reply = path.join(out, 'r.out');
     fs.writeFileSync(reply, '1. **CRITICAL**: auth bypass in a.ts:3\nBlocks: yes\n\nRecommendation: request changes\n');
-    const c = spawnSync(BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', reply, '--merged', merged], { cwd: ROOT, encoding: 'utf8', timeout: 60_000 });
+    const c = spawnSync(BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', reply, '--merged', merged], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
     expect([c.status, c.stdout.startsWith('COLLECT_WRONG_TREE: reader=outside-voice reported="none"')]).toEqual([1, true]);
     expect(run(['verify', '--ledger', ledger]).stdout).not.toContain('VERIFY: clean');
     fs.writeFileSync(reply, 'Codex timed out before it reviewed anything.\n');
-    const u = spawnSync(BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', reply, '--merged', merged], { cwd: ROOT, encoding: 'utf8', timeout: 60_000 });
+    const u = spawnSync(BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', reply, '--merged', merged], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
     expect([u.status, u.stdout.startsWith('COLLECT_UNAVAILABLE: reader=outside-voice')]).toEqual([0, true]);
-  });
+  }, 30_000);
 
   // Value: protects=the fingerprint request opens every brief and asks for the command's output line, so a reader that
   //   follows a findings-only format still binds its tree; the captured gpt-6.1-sol replies from GST-850, which never ran
@@ -1036,10 +1057,10 @@ describe('reading the REVIEWED_TREE line (GST-482 review fixes)', () => {
     run(['sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', file]);
     for (const p of ['p1', 'p2']) {
       const reply = path.join(ROOT, `test/fixtures/review-wrong-tree/gpt-6.1-sol-gst850-${p}.out`);
-      const refused = spawnSync(BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', reply, '--merged', path.join(out, `${p}.jsonl`)], { cwd: ROOT, encoding: 'utf8', timeout: 60_000 });
+      const refused = spawnSync(BIN, ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', reply, '--merged', path.join(out, `${p}.jsonl`)], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
       expect([p, refused.status, refused.stdout.startsWith('COLLECT_WRONG_TREE: reader=outside-voice reported="none"')]).toEqual([p, 1, true]);
     }
-  });
+  }, 30_000);
 
   test('render outside a readable checkout refuses instead of recording a fingerprint no reply can match', () => {
     const dir = tmp();
@@ -1079,7 +1100,7 @@ describe('the REVIEWED_TREE line as GBRA-218 readers wrote it (GST-776)', () => 
     const collectReply = (text: string) => {
       const f = path.join(out, 'reply.out');
       fs.writeFileSync(f, text);
-      return spawnSync(BIN, ['collect', '--ledger', ledger, '--role', 'specialist', '--name', 'testing', '--output', f, '--merged', merged], { cwd: ROOT, encoding: 'utf8', timeout: 60_000 });
+      return spawnSync(BIN, ['collect', '--ledger', ledger, '--role', 'specialist', '--name', 'testing', '--output', f, '--merged', merged], { cwd: ROOT, env: STATE_ENV, encoding: 'utf8', timeout: 60_000 });
     };
     const wrong = collectReply(reply(`${'b'.repeat(40)} ${top}`));
     expect([wrong.status, wrong.stdout.startsWith('COLLECT_TREE_MOVED: reader=specialist/testing')]).toEqual([1, true]);

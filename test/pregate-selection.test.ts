@@ -13,6 +13,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { classifyDocsOnly } from '../lib/docs-only';
 import { EXIT } from '../lib/headless-artifacts';
 import { changedLiterals, constantsIn, consumersOf, type LiteralWaiver } from '../lib/pregate/checks/literals';
 import { parseSummary, planRuns } from '../lib/pregate/checks/lanes';
@@ -218,33 +219,75 @@ describe('literals (pure)', () => {
   //   shell module is; fails_when=`/<stem>` again accepts any following `.<word>`, the file name accepts a further extension,
   //   a non-JS module takes JS/TS extensions, or stops accepting a following space, bracket or sentence end
   //   (GST-820: 17 false files in gbrain #8372 on ARM_SHARDS 12 -> 18); why_new=no test had a same-stem sibling; seam=none;
-  //   no_claim=name-gated hits (a file naming ARM_SHARDS still counts any 12)
+  //   no_claim=name-gated hits (a file naming ARM_SHARDS still counts any 12); the two-digit run pins which module matches still count (#4312)
   test('consumersOf: a sibling file sharing the module stem is not the module; real imports of it still are (GST-820)', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-literals-stem-'));
     const nl = String.fromCharCode(10);
-    const files: Record<string, string> = {
-      'test/a.test.ts': ['// listed in test/postgres-unit-arms.txt', 'expect(n).toBe(12);', ''].join(nl),
-      'test/json.test.ts': ["const arms = read('fixtures/postgres-unit-arms.json');", 'expect(arms.length).toBe(12);', ''].join(nl),
-      'test/longer.test.ts': ["run('scripts/postgres-unit-arms-v2.ts');", 'expect(n).toBe(12);', ''].join(nl),
-      'test/import.test.ts': ["import { shards } from '../scripts/postgres-unit-arms';", 'expect(shards()).toBe(12);', ''].join(nl),
-      'test/import-js.test.ts': ["import { shards } from '../scripts/postgres-unit-arms.js';", 'expect(shards()).toBe(12);', ''].join(nl),
-      'test/own.test.ts': ["const out = run('scripts/postgres-unit-arms.ts');", 'expect(out).toBe(12);', ''].join(nl),
-      'test/line-end.test.ts': ['// covers scripts/postgres-unit-arms', 'expect(n).toBe(12);', ''].join(nl),
-      'test/prose.test.ts': ['// covers scripts/postgres-unit-arms and more', 'expect(n).toBe(12);', ''].join(nl),
-      'test/paren.test.ts': ['// (scripts/postgres-unit-arms)', 'expect(n).toBe(12);', ''].join(nl),
-      'test/sentence.test.ts': ['// see scripts/postgres-unit-arms.', 'expect(n).toBe(12);', ''].join(nl),
-      'test/dts.test.ts': ["import type { Arms } from '../scripts/postgres-unit-arms.d.ts';", 'expect(n).toBe(12);', ''].join(nl),
-      'test/sibling-test.test.ts': ["run('scripts/postgres-unit-arms.test.ts');", 'expect(n).toBe(12);', ''].join(nl),
-      'test/snap.test.ts': ["read('scripts/__snapshots__/postgres-unit-arms.ts.snap');", 'expect(n).toBe(12);', ''].join(nl),
-      'test/sh-twin.test.ts': ["import { arms } from '../lib/arms-tool.ts';", 'expect(n).toBe(12);', ''].join(nl),
-      'test/sh-own.test.ts': ["run('scripts/arms-tool.sh');", 'expect(n).toBe(12);', ''].join(nl),
-    };
+    const armsFiles = (v: string): Record<string, string> => ({
+      'test/a.test.ts': ['// listed in test/postgres-unit-arms.txt', `expect(n).toBe(${v});`, ''].join(nl),
+      'test/json.test.ts': ["const arms = read('fixtures/postgres-unit-arms.json');", `expect(arms.length).toBe(${v});`, ''].join(nl),
+      'test/longer.test.ts': ["run('scripts/postgres-unit-arms-v2.ts');", `expect(n).toBe(${v});`, ''].join(nl),
+      'test/import.test.ts': ["import { shards } from '../scripts/postgres-unit-arms';", `expect(shards()).toBe(${v});`, ''].join(nl),
+      'test/import-js.test.ts': ["import { shards } from '../scripts/postgres-unit-arms.js';", `expect(shards()).toBe(${v});`, ''].join(nl),
+      'test/own.test.ts': ["const out = run('scripts/postgres-unit-arms.ts');", `expect(out).toBe(${v});`, ''].join(nl),
+      'test/line-end.test.ts': ['// covers scripts/postgres-unit-arms', `expect(n).toBe(${v});`, ''].join(nl),
+      'test/prose.test.ts': ['// covers scripts/postgres-unit-arms and more', `expect(n).toBe(${v});`, ''].join(nl),
+      'test/paren.test.ts': ['// (scripts/postgres-unit-arms)', `expect(n).toBe(${v});`, ''].join(nl),
+      'test/sentence.test.ts': ['// see scripts/postgres-unit-arms.', `expect(n).toBe(${v});`, ''].join(nl),
+      'test/dts.test.ts': ["import type { Arms } from '../scripts/postgres-unit-arms.d.ts';", `expect(n).toBe(${v});`, ''].join(nl),
+      'test/sibling-test.test.ts': ["run('scripts/postgres-unit-arms.test.ts');", `expect(n).toBe(${v});`, ''].join(nl),
+      'test/snap.test.ts': ["read('scripts/__snapshots__/postgres-unit-arms.ts.snap');", `expect(n).toBe(${v});`, ''].join(nl),
+      'test/sh-twin.test.ts': ["import { arms } from '../lib/arms-tool.ts';", `expect(n).toBe(${v});`, ''].join(nl),
+      'test/sh-own.test.ts': ["run('scripts/arms-tool.sh');", `expect(n).toBe(${v});`, ''].join(nl),
+       });
+    const files = armsFiles('120');
     for (const [rel, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), text); }
-    expect(consumersOf(root, Object.keys(files), { name: 'ARM_SHARDS', old: '12', new: '18', file: 'scripts/postgres-unit-arms.ts' })).toEqual([
+    expect(consumersOf(root, Object.keys(files), { name: 'ARM_SHARDS', old: '120', new: '180', file: 'scripts/postgres-unit-arms.ts' })).toEqual([
       'test/import.test.ts:2', 'test/import-js.test.ts:2', 'test/own.test.ts:2', 'test/line-end.test.ts:2',
       'test/prose.test.ts:2', 'test/paren.test.ts:2', 'test/sentence.test.ts:2', 'test/dts.test.ts:2',
     ]);
-    expect(consumersOf(root, ['test/sh-twin.test.ts', 'test/sh-own.test.ts'], { name: 'ARMS', old: '12', new: '18', file: 'scripts/arms-tool.sh' })).toEqual(['test/sh-own.test.ts:2']);
+    expect(consumersOf(root, ['test/sh-twin.test.ts', 'test/sh-own.test.ts'], { name: 'ARMS', old: '120', new: '180', file: 'scripts/arms-tool.sh' })).toEqual(['test/sh-own.test.ts:2']);
+    // The incident's own two-digit change: a test that imports the module, or keeps what running it returned, and asserts 12 is still
+    // a consumer; a comment naming the module, a type-only import, or a script run with no binding beside an unrelated 12 is not (#4312).
+    for (const [rel, text] of Object.entries(armsFiles('12'))) fs.writeFileSync(path.join(root, rel), text);
+    expect(consumersOf(root, Object.keys(files), { name: 'ARM_SHARDS', old: '12', new: '18', file: 'scripts/postgres-unit-arms.ts' })).toEqual([
+      'test/import.test.ts:2', 'test/import-js.test.ts:2', 'test/own.test.ts:2',
+    ]);
+    expect(consumersOf(root, ['test/sh-twin.test.ts', 'test/sh-own.test.ts'], { name: 'ARMS', old: '12', new: '18', file: 'scripts/arms-tool.sh' })).toEqual([]);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  // Value: protects=a one- or two-digit old value found only through the module counts in a statement that uses a binding the file
+  //   takes from it (an import, multi-line, namespace or require, a local declared from one, a hook assignment, a declaration whose
+  //   module path sits on a continuation line), never beside a comment naming the module or after a type-only import, and a negative
+  //   two-digit value gets the same rule; three digits keep the module rule; fails_when=short integers match any line in a file that
+  //   mentions the module again (#4312: 10 -> 11 flagged 194 lines in 11 files), or a derived local stops counting; why_new=only
+  //   one-character values were gated; seam=none; no_claim=Python or shell bindings, and a local helper function that wraps an
+  //   imported name (a short value there needs the constant's name or a binding on the asserting statement)
+  test('consumersOf: a one- or two-digit value found through its module counts only beside a binding taken from it (#4312)', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-literals-short-'));
+    const nl = String.fromCharCode(10);
+    const files: Record<string, string> = {
+      'test/unrelated.test.ts': ["import { other } from '../lib/retry';", 'expect(items.length).toBe(10);', 'expect(other()).toBe(11);', ''].join(nl),
+      'test/prose.test.ts': ['// covers lib/retry', 'expect(rows).toHaveLength(10);', ''].join(nl),
+      'test/type-only.test.ts': ["import type { Opts } from '../lib/retry';", 'expect(rows).toHaveLength(10);', ''].join(nl),
+      'test/named.test.ts': ['expect(MAX_ITEMS).toBe(10);', ''].join(nl),
+      'test/binding.test.ts': ['import {', '  maxItems as limit,', "} from '../lib/retry.js';", 'expect(n).toBe(10);', 'expect(', '  limit(),', ').toBe(10);', ''].join(nl),
+      'test/namespace.test.ts': ["import * as retry from '../lib/retry';", 'expect(retry.MAX).toBe(10);', ''].join(nl),
+      'test/require.test.ts': ["const { maxItems } = require('../lib/retry');", 'expect(maxItems()).toBe(10);', ''].join(nl),
+      'test/derived.test.ts': ["import { listItems } from '../lib/retry';", 'const items = listItems();', 'expect(items).toHaveLength(10);', ''].join(nl),
+      'test/hook.test.ts': ['let out;', "beforeAll(() => { out = run('lib/retry.ts'); });", 'expect(out.count).toBe(10);', ''].join(nl),
+      'test/multiline.test.ts': ["const r = spawnSync('bun', [", "  path.join(ROOT, 'lib/retry.ts'),", '], { timeout: 1000 });', 'expect(r.status).toBe(10);', ''].join(nl),
+    };
+    for (const [rel, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), text); }
+    expect(consumersOf(root, Object.keys(files), { name: 'MAX_ITEMS', old: '10', new: '11', file: 'lib/retry.ts' })).toEqual([
+      'test/named.test.ts:1', 'test/binding.test.ts:7', 'test/namespace.test.ts:2', 'test/require.test.ts:2',
+      'test/derived.test.ts:3', 'test/hook.test.ts:3', 'test/multiline.test.ts:4',
+    ]);
+    fs.writeFileSync(path.join(root, 'test/negative.test.ts'), ['// covers lib/retry', 'expect(offset).toBe(-10);', ''].join(nl));
+    fs.writeFileSync(path.join(root, 'test/negative-import.test.ts'), ["import { offset } from '../lib/retry';", 'expect(offset()).toBe(-10);', ''].join(nl));
+    expect(consumersOf(root, ['test/negative.test.ts', 'test/negative-import.test.ts'], { name: 'OFFSET', old: '-10', new: '-11', file: 'lib/retry.ts' })).toEqual(['test/negative-import.test.ts:2']);
+    fs.writeFileSync(path.join(root, 'test/wide.test.ts'), ['// covers lib/retry', 'expect(rows).toHaveLength(100);', ''].join(nl));
+    expect(consumersOf(root, ['test/wide.test.ts'], { name: 'MAX_ITEMS', old: '100', new: '101', file: 'lib/retry.ts' })).toEqual(['test/wide.test.ts:2']);
     fs.rmSync(root, { recursive: true, force: true });
   });
   test('consumersOf: a module stem is a path fragment, never a bare word, and a one-character old value needs the constant name (GSTA-114 flood: install.sh 2 -> 3 flagged 575 consumers)', () => {
@@ -412,20 +455,20 @@ describe('literals (pure)', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
   test('runner summaries: bun, node --test, vitest, jest, pytest, zero-run', () => {
-    expect(parseSummary(' 12 pass\n 1 fail\nRan 13 tests across 2 files.')).toEqual({ ran: 13, failed: 1 });
-    expect(parseSummary('# tests 4\n# pass 4\n# fail 0')).toEqual({ ran: 4, failed: 0 });
-    expect(parseSummary('Tests  2 failed | 8 passed (10)')).toEqual({ ran: 10, failed: 2 });
-    expect(parseSummary('Tests:       1 failed, 7 passed, 8 total')).toEqual({ ran: 8, failed: 1 });
-    expect(parseSummary('===== 3 passed in 0.1s =====')).toEqual({ ran: 3, failed: 0 });
-    expect(parseSummary('No tests found')).toEqual({ ran: 0, failed: 0 });
+    expect(parseSummary(' 12 pass\n 1 fail\nRan 13 tests across 2 files.')).toEqual({ executed: 13, skipped: 0, failed: 1 });
+    expect(parseSummary('# tests 4\n# pass 4\n# fail 0')).toEqual({ executed: 4, skipped: 0, failed: 0 });
+    expect(parseSummary('Tests  2 failed | 8 passed (10)')).toEqual({ executed: 10, skipped: 0, failed: 2 });
+    expect(parseSummary('Tests:       1 failed, 7 passed, 8 total')).toEqual({ executed: 8, skipped: 0, failed: 1 });
+    expect(parseSummary('===== 3 passed in 0.1s =====')).toEqual({ executed: 3, skipped: 0, failed: 0 });
+    expect(parseSummary('No tests found')).toEqual({ executed: 0, skipped: 0, failed: 0 });
     // Playwright lists the failed tests between its counts, so each count line is read on its own.
-    expect(parseSummary('  2 failed\n    [e2e] › a.spec.ts:9:1 › one\n    [e2e] › b.spec.ts:4:1 › two\n  1 flaky\n    [e2e] › c.spec.ts:2:1 › three\n  3 skipped\n  135 passed (3.0m)', 'npx playwright test {files}')).toEqual({ ran: 138, failed: 2 });
-    expect(parseSummary('  137 passed (1.1m)', 'npx playwright test {files}')).toEqual({ ran: 137, failed: 0 });
-    expect(parseSummary('  3 failed\n    [e2e] › a.spec.ts:9:1 › one\n  1 interrupted\n  2 did not run', 'npx playwright test {files}')).toEqual({ ran: 4, failed: 4 });
-    expect(parseSummary('  5 skipped', 'npx playwright test {files}')).toEqual({ ran: 0, failed: 0 });
+    expect(parseSummary('  2 failed\n    [e2e] › a.spec.ts:9:1 › one\n    [e2e] › b.spec.ts:4:1 › two\n  1 flaky\n    [e2e] › c.spec.ts:2:1 › three\n  3 skipped\n  135 passed (3.0m)', 'npx playwright test {files}')).toEqual({ executed: 138, skipped: 3, failed: 2 });
+    expect(parseSummary('  137 passed (1.1m)', 'npx playwright test {files}')).toEqual({ executed: 137, skipped: 0, failed: 0 });
+    expect(parseSummary('  3 failed\n    [e2e] › a.spec.ts:9:1 › one\n  1 interrupted\n  2 did not run', 'npx playwright test {files}')).toEqual({ executed: 4, skipped: 0, failed: 4 });
+    expect(parseSummary('  5 skipped', 'npx playwright test {files}')).toEqual({ executed: 0, skipped: 5, failed: 0 });
     // A test's own output that looks like a count is not the summary: the last count lines are.
-    expect(parseSummary('  0 passed\n  1 failed\n    [e2e] › a.spec.ts:9:1 › one\n  4 passed (2.0s)', 'npx playwright test {files}')).toEqual({ ran: 5, failed: 1 });
-    expect(parseSummary('ok')).toEqual({ ran: null, failed: null });
+    expect(parseSummary('  0 passed\n  1 failed\n    [e2e] › a.spec.ts:9:1 › one\n  4 passed (2.0s)', 'npx playwright test {files}')).toEqual({ executed: 5, skipped: 0, failed: 1 });
+    expect(parseSummary('ok')).toEqual({ executed: null, skipped: null, failed: null });
   });
   test('config: unknown keys, secrets in warn, a runner without {files} and an uncontained glob are PREGATE_CONFIG_INVALID', () => {
     const codes = (c: unknown) => validateConfig(c, CHECK_IDS).map(e => `${e.code}:${e.path}`);
@@ -473,7 +516,7 @@ describe('gstack-pregate (bin)', () => {
     const repo = fixture();
     const help = runBin(repo, 'gstack-pregate', ['--help']);
     expect(help.out).toContain('Exit codes: 0 ok · 1 fail · 2 usage · 3 refused or needs a flag');
-    expect(help.out).toContain('stage 1 mechanical preflight (regen, secrets, strays, literals, policy-floor, timing, guards)');
+    expect(help.out).toContain('stage 1 mechanical preflight (regen, secrets, strays, literals, policy-floor, timing, diff-guard, guards)');
     expect(help.out).toContain('stage 2 test execution (lanes)');
     expect(runBin(repo, 'gstack-pregate', ['bogus']).status).toBe(EXIT.usage);
     expect(pregate(repo, ['--only', 'hermetic']).status).toBe(EXIT.usage);
@@ -497,7 +540,7 @@ describe('gstack-pregate (bin)', () => {
     const out = readOut(repo);
     expect(out.schema_version).toBe(1);
     expect(out.tree).toMatch(/^[0-9a-f]{40}$/);
-    expect(out.checks.map((c: any) => [c.id, c.status, c.stage])).toEqual([['regen', 'pass', 'preflight'], ['secrets', 'pass', 'preflight'], ['strays', 'pass', 'preflight'], ['literals', 'pass', 'preflight'], ['policy-floor', 'pass', 'preflight'], ['timing', 'pass', 'preflight'], ['guards', 'pass', 'preflight'], ['lanes', 'pass', 'tests']]);
+    expect(out.checks.map((c: any) => [c.id, c.status, c.stage])).toEqual([['regen', 'pass', 'preflight'], ['secrets', 'pass', 'preflight'], ['strays', 'pass', 'preflight'], ['literals', 'pass', 'preflight'], ['policy-floor', 'pass', 'preflight'], ['timing', 'pass', 'preflight'], ['diff-guard', 'pass', 'preflight'], ['guards', 'pass', 'preflight'], ['lanes', 'pass', 'tests']]);
     for (const c of out.checks) { expect(c.inputs.tree).toBe(out.tree); expect(typeof c.ms).toBe('number'); }
     expect(check(repo, 'lanes').inputs.command).toMatch(/^[0-9a-f]{64}$/);
     expect(out.verdict).toBe('pass');
@@ -871,6 +914,150 @@ describe('gstack-pregate (bin)', () => {
     expect(z.out).toMatch(/^tests {6}lanes {5}fail .*ZERO-RUN: the runner reported 0 tests/m);
   });
 
+  // Value: protects=a runner whose trailing teardown command masks a failing test exit code with exit 0 still fails the lane
+  //   with PREGATE_LANE_FAILED and emits PREGATE_TEST fail (never pass), while a passing control stays pass;
+  //   fails_when=lanes or supervise trusts exit 0 over a positive runner failure count; seam=gstack-pregate --stage tests
+  test('lanes: a runner with counted test failures fails even when a teardown command exits 0', () => {
+    const bunApp = {
+      'lib/sum.ts': 'export const sum = (a: number, b: number) => a + b;\n',
+      'test/sum.test.ts': "import { expect, test } from 'bun:test';\nimport { sum } from '../lib/sum';\ntest('sum', () => expect(sum(1, 2)).toBe(3));\n",
+    };
+    const makeRepo = (runner: string, files: Record<string, string>, baseFiles?: Record<string, string>) => {
+      const repo = fixture({ pregate: { ...BASE_PREGATE, runner }, baseFiles });
+      commit(repo, { '.github/workflows/free-tests.yml': null, '.github/workflows/windows.yml': null }, 'no workflows');
+      repo.git('push', '-q', 'origin', 'HEAD:main');
+      repo.git('fetch', '-q', 'origin');
+      commit(repo, files);
+      return pregate(repo, ['--stage', 'tests', '--only', 'lanes']);
+    };
+
+    const redBun = makeRepo('bun test {files}; echo teardown', { 'lib/sum.ts': 'export const sum = (a: number, b: number) => a + b - 1;\n' }, bunApp);
+    expect(redBun.status).toBe(EXIT.fail);
+    expect(redBun.err).toContain('PREGATE_TEST: 1/1 test/sum.test.ts fail ');
+    expect(redBun.err).not.toContain('PREGATE_TEST: 1/1 test/sum.test.ts pass ');
+    expect(redBun.out).toMatch(/^tests {6}lanes {5}fail .*local lane reported 1 failed of 1 ran \(runner exited 0; 1 files; pipefail\) \(PREGATE_LANE_FAILED\)/m);
+
+    const greenBun = makeRepo('bun test {files}; echo teardown', { 'lib/sum.ts': 'export const sum = (a: number, b: number) => b + a;\n' }, bunApp);
+    expect(greenBun.status).toBe(EXIT.ok);
+    expect(greenBun.err).toContain('PREGATE_TEST: 1/1 test/sum.test.ts pass ');
+    expect(greenBun.out).toMatch(/^tests {6}lanes {5}pass .*1 tests ran in 1 file\(s\), exit 0/m);
+
+    const redNode = makeRepo('node --test {files}; echo teardown', { 'lib/util.js': 'exports.add = (a, b) => a - b;\n' });
+    expect(redNode.status).toBe(EXIT.fail);
+    expect(redNode.out).toMatch(/^tests {6}lanes {5}fail .*local lane reported 1 failed of 1 ran \(runner exited 0; 1 files; pipefail\) \(PREGATE_LANE_FAILED\)/m);
+
+    const quietPytest = makeRepo('node -e "console.log(\'1 failed in 0.01s\')" {files}; echo teardown', { 'lib/util.js': 'exports.add = (a, b) => b + a;\n' });
+    expect(quietPytest.status).toBe(EXIT.fail);
+    expect(quietPytest.out).toMatch(/^tests {6}lanes {5}fail .*local lane reported 1 failed of 1 ran \(runner exited 0; 1 files; pipefail\) \(PREGATE_LANE_FAILED\)/m);
+  }, 60_000);
+
+  // Value: protects=renaming a .gstack/generated.json input to an unreferenced docs path still seeds the generator outputs and
+  //   runs tests reading those outputs across staged rename, committed R100 rename, and unstaged delete+untracked, while an
+  //   ordinary docs-only rename stays docs/no-tests; fails_when=lane selection only checks touched.path and ignores renamedFrom
+  test('lanes: renaming a generated.json input into docs still selects tests reading the generator output across git rename states', () => {
+    const baseFiles = {
+      'schema/product.json': '{"name":"widget"}\n',
+      'generated/catalog.json': '{"items":["widget"]}\n',
+      'docs/guide.md': '# Guide\n',
+      'scripts/gen-catalog.js': [
+        "const fs = require('node:fs');",
+        "const path = require('node:path');",
+        "const schema = path.join(process.cwd(), 'schema/product.json');",
+        "if (fs.existsSync(schema)) {",
+        "  const item = JSON.parse(fs.readFileSync(schema, 'utf8')).name;",
+        "  fs.writeFileSync(path.join(process.cwd(), 'generated/catalog.json'), JSON.stringify({ items: [item] }) + '\\n');",
+        "}",
+      ].join('\n') + '\n',
+      'test/index.test.js': [
+        "const test = require('node:test');",
+        "const assert = require('node:assert/strict');",
+        "const fs = require('node:fs');",
+        "test('catalog matches schema', () => {",
+        "  const catalog = JSON.parse(fs.readFileSync('generated/catalog.json', 'utf8'));",
+        "  assert.equal(fs.existsSync('schema/product.json'), true);",
+        "  assert.equal(catalog.items.length, 1);",
+        "});",
+      ].join('\n') + '\n',
+      '.gstack/generated.json': JSON.stringify({
+        entries: [{ id: 'catalog', inputs: ['schema/**'], outputs: ['generated/catalog.json'], command: 'node scripts/gen-catalog.js' }],
+      }, null, 2) + '\n',
+    };
+    const makeGenRepo = () => {
+      const repo = fixture({
+        pregate: {
+          ...BASE_PREGATE,
+          dependencies: { ...BASE_PREGATE.dependencies, 'scripts/**': [] },
+        },
+        baseFiles,
+      });
+      commit(repo, { '.github/workflows/free-tests.yml': null, '.github/workflows/windows.yml': null }, 'no workflows');
+      repo.git('push', '-q', 'origin', 'HEAD:main');
+      repo.git('fetch', '-q', 'origin');
+      return repo;
+    };
+
+    // 1. Staged git mv schema/product.json -> docs/product.md
+    const staged = makeGenRepo();
+    staged.git('mv', 'schema/product.json', 'docs/product.md');
+    const stagedRes = pregate(staged, ['--stage', 'tests', '--explain']);
+    expect(stagedRes.status).toBe(EXIT.fail);
+    expect(stagedRes.out).toContain('test/index.test.js ← generated/catalog.json (literal) [generated by catalog]');
+    expect(stagedRes.out).toMatch(/^tests {6}lanes {5}fail /m);
+
+    // 2. Committed R100 rename
+    const committed = makeGenRepo();
+    committed.git('mv', 'schema/product.json', 'docs/product.md');
+    committed.git('commit', '-qm', 'rename schema into docs');
+    const committedRes = pregate(committed, ['--stage', 'tests', '--explain']);
+    expect(committedRes.status).toBe(EXIT.fail);
+    expect(committedRes.out).toContain('test/index.test.js ← generated/catalog.json (literal) [generated by catalog]');
+    expect(committedRes.out).toMatch(/^tests {6}lanes {5}fail /m);
+
+    // 3. Unstaged delete + untracked copy at the identical tree
+    const unstaged = makeGenRepo();
+    unstaged.git('mv', 'schema/product.json', 'docs/product.md');
+    unstaged.git('reset', '-q', 'HEAD');
+    const unstagedRes = pregate(unstaged, ['--stage', 'tests', '--explain']);
+    expect(unstagedRes.status).toBe(EXIT.fail);
+    expect(unstagedRes.out).toContain('test/index.test.js ← generated/catalog.json (literal) [generated by catalog]');
+    expect(unstagedRes.out).toMatch(/^tests {6}lanes {5}fail /m);
+
+    // 3b. Renaming a Markdown generator input inside docs/ (no literal path references anywhere) must bypass docs-only as 'generated input' and run the output's test
+    const mdGenRepo = fixture({
+      pregate: { ...BASE_PREGATE, dependencies: { ...BASE_PREGATE.dependencies, 'scripts/**': [] } },
+      baseFiles: {
+        'docs/products/widget.md': '# Widget\n',
+        'generated/catalog.json': '{"items":["widget.md"]}\n',
+        'scripts/gen-catalog.js': "const fs=require('node:fs');const dir='docs/products';const items=fs.existsSync(dir)?fs.readdirSync(dir).sort():[];fs.writeFileSync('generated/catalog.json',JSON.stringify({items})+'\\n');\n",
+        'test/index.test.js': "const test=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');test('catalog',()=>{const items=JSON.parse(fs.readFileSync('generated/catalog.json','utf8')).items;for(const f of items)assert.equal(fs.existsSync('docs/products/'+f),true);});\n",
+        '.gstack/generated.json': JSON.stringify({ entries: [{ id: 'catalog', inputs: ['docs/products/**'], outputs: ['generated/catalog.json'], command: 'node scripts/gen-catalog.js' }] }) + '\n',
+      },
+    });
+    commit(mdGenRepo, { '.github/workflows/free-tests.yml': null, '.github/workflows/windows.yml': null }, 'no workflows');
+    mdGenRepo.git('push', '-q', 'origin', 'HEAD:main');
+    mdGenRepo.git('fetch', '-q', 'origin');
+    fs.mkdirSync(path.join(mdGenRepo.work, 'docs/archive'), { recursive: true });
+    mdGenRepo.git('mv', 'docs/products/widget.md', 'docs/archive/widget.md');
+    mdGenRepo.git('commit', '-qm', 'move product doc');
+    const docsClass = classifyDocsOnly({ root: mdGenRepo.work, base: 'origin/main' });
+    expect(docsClass.docsOnly).toBe(false);
+    expect(docsClass.refusals.some(r => r.reason === 'generated input')).toBe(true);
+    const mdGenRes = pregate(mdGenRepo, ['--stage', 'tests', '--explain']);
+    expect(mdGenRes.status).toBe(EXIT.fail);
+    expect(mdGenRes.out).toContain('test/index.test.js ← generated/catalog.json (literal) [generated by catalog]');
+    expect(mdGenRes.out).not.toContain('docs-only:');
+    expect(mdGenRes.out).toMatch(/^tests {6}lanes {5}fail /m);
+
+    // 4. Control: renaming an ordinary unreferenced docs file stays docs/no-tests
+    const control = makeGenRepo();
+    control.git('mv', 'docs/guide.md', 'docs/manual.md');
+    control.git('commit', '-qm', 'rename guide');
+    const ctrlRes = pregate(control, ['--stage', 'tests', '--explain']);
+    expect(ctrlRes.status).toBe(EXIT.ok);
+    expect(ctrlRes.out).toMatch(/^tests {6}lanes {5}pass /m);
+    expect(ctrlRes.out).toContain('docs/no-tests (empty lane): docs/guide.md docs/manual.md');
+  }, 60_000);
+
   test('trust boundary: without --allow-repo-commands the pin-file commands and the runner do not run; regen and lanes are incomplete, never pass', () => {
     const repo = fixture();
     commit(repo, { 'src/version.js': "module.exports = { VERSION: '1.1.0' };\n", 'lib/util.js': "exports.add = (a, b) => a + b + 0;\n" });
@@ -1034,6 +1221,40 @@ describe('nested JS packages run their own runner from their own directory', () 
     expect(planRuns(declared, ['tests/e2e/home.spec.ts']).groups).toEqual([{ runner: 'bun test {files}', cwd: '', files: ['tests/e2e/home.spec.ts'] }]);
     // A package manager missing from PATH leaves the spec unclaimed naming it.
     expect(planRuns(ctxFor(repo, { PATH: path.join(repo.root, 'empty-path') }), ['app/e2e/app.spec.ts'])).toEqual({ groups: [], unclaimed: ['app/e2e/app.spec.ts'], missing: ['pnpm'], noPubspec: [] });
+  });
+
+
+  // Value: protects=a spec that takes `test` from a local fixtures module built on @playwright/test (Playwright's documented fixtures pattern),
+  //   directly, aliased, through a re-export or an index module, or through a .js specifier naming a .ts source, runs through `playwright test`,
+  //   an `export *` barrel or a mergeTests module, while a unit test that imports some other Playwright-based helper, or takes `test` from a vitest fixture that
+  //   uses Playwright's request API, keeps its runner and a module outside the repo (`../../x` or `../..`) is never followed;
+  //   fails_when=only a direct @playwright/test import marks a spec again (#4347: the spec went to vitest, which found no test files);
+  //   why_new=no case covered fixtures modules; seam=none; no_claim=a real Playwright run (plan only)
+  test('a spec taking test from a local Playwright fixtures module runs through playwright test; other helpers keep the unit runner (#4347)', () => {
+    const repo = fixture({ pregate: null, baseFiles: APP });
+    const ctx = ctxFor(repo, pmShim(repo));
+    write(repo.work, 'package.json', JSON.stringify({ name: 'fixture', devDependencies: { vitest: '^3.2.0', '@playwright/test': '^1.48.0' } }) + '\n');
+    write(repo.work, 'e2e/base.ts', "import { test as base } from '@playwright/test';\nexport const test = base.extend({});\nexport { expect } from '@playwright/test';\n");
+    write(repo.work, 'e2e/fixtures/index.ts', "export { test, expect } from '../base';\n");
+    write(repo.work, 'e2e/direct.spec.ts', "import { expect, test } from './base';\ntest('direct', async ({ page }) => expect(page).toBeTruthy());\n");
+    write(repo.work, 'e2e/aliased.spec.ts', "import {\n  test as it,\n  expect,\n} from './fixtures';\nit('aliased', () => {});\n");
+    write(repo.work, 'e2e/js-specifier.spec.ts', "import { test } from './base.js';\ntest('js', () => {});\n");
+    write(repo.work, 'test/helper.ts', "import { chromium } from '@playwright/test';\nexport const launch = () => chromium;\nexport const test = 1;\n");
+    write(repo.work, 'test/unit.test.ts', "import { expect, test } from 'vitest';\nimport { launch } from './helper';\ntest('unit', () => expect(launch).toBeTruthy());\n");
+    write(repo.work, 'test/outside.test.ts', "import { test } from '../../outside/base';\ntest('outside', () => {});\n");
+    write(repo.work, 'e2e/barrel/index.ts', "export * from '../base';\n");
+    write(repo.work, 'e2e/star.spec.ts', "import { test } from './barrel';\ntest('star', () => {});\n");
+    write(repo.work, 'test/api-fixture.ts', "import { test as base } from 'vitest';\nimport { request } from '@playwright/test';\nexport const test = base.extend({ api: async ({}, use) => use(await request.newContext()) });\n");
+    write(repo.work, 'test/api.test.ts', "import { test } from './api-fixture';\ntest('api', () => {});\n");
+    write(repo.work, 'e2e/merged.ts', "import { mergeTests } from '@playwright/test';\nimport { test as dbTest } from 'database-test-utils';\nexport const test = mergeTests(dbTest);\n");
+    write(repo.work, 'e2e/merged.spec.ts', "import { test } from './merged';\ntest('m', () => {});\n");
+    write(repo.work, '../index.ts', "import { test as base } from '@playwright/test';\nexport const test = base;\n");
+    write(repo.work, 'test/up.test.ts', "import { test } from '../..';\ntest('up', () => {});\n");
+    const plan = planRuns(ctx, ['e2e/direct.spec.ts', 'e2e/aliased.spec.ts', 'e2e/js-specifier.spec.ts', 'e2e/star.spec.ts', 'e2e/merged.spec.ts', 'test/unit.test.ts', 'test/outside.test.ts', 'test/api.test.ts', 'test/up.test.ts']);
+    expect(plan.groups).toEqual([
+      { runner: 'npx vitest run {files}', cwd: '', files: ['test/unit.test.ts', 'test/outside.test.ts', 'test/api.test.ts', 'test/up.test.ts'] },
+      { runner: 'npx playwright test --reporter=list {files}', cwd: '', files: ['e2e/direct.spec.ts', 'e2e/aliased.spec.ts', 'e2e/js-specifier.spec.ts', 'e2e/star.spec.ts', 'e2e/merged.spec.ts'] },
+    ]);
   });
 
   // Value: protects=a JS test that loads node:test runs through `node --test`, never the repo's vitest (which finds no suite in it and fails

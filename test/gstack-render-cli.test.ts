@@ -259,17 +259,37 @@ describe('gstack-render CLI: argument guards', () => {
     expectGuard([f.html], 'no steps given');
   }, TEST_TIMEOUT);
 
-  test('numeric flags refuse non-numbers: --timeout, --wait-timeout, --width, --quality', () => {
+  test('numeric flags refuse non-numbers: --timeout, --wait-timeout, --width, --height, --quality', () => {
     expectGuard([f.html, '--timeout', 'abc', '--pdf', 'out.pdf'], '--timeout wants a number');
     expectGuard([f.html, '--wait-timeout', 'abc', '--pdf', 'out.pdf'], '--wait-timeout wants a number');
-    // --width / --quality are screenshot options: they need a --screenshot in
+    // --width / --height / --quality are screenshot options: they need a --screenshot in
     // flight first, otherwise the "option before --screenshot" guard fires.
     expectGuard([f.html, '--screenshot', 'shot.png', '--width', 'abc'], '--width wants a number');
+    expectGuard([f.html, '--screenshot', 'shot.png', '--height', 'abc'], '--height wants a number');
     expectGuard([f.html, '--screenshot', 'shot.png', '--quality', 'abc'], '--quality wants a number');
+  }, TEST_TIMEOUT);
+
+  test('--height without --width is refused before spawning a browser (exit 1, or exit 2 under --verify)', () => {
+    expectGuard([f.html, '--screenshot', 'shot.png', '--viewport-only', '--height', '360'], '--height requires --width');
+    expectGuard([f.html, '--screenshot', 'a.png', '--width', '800', '--screenshot', 'b.png', '--height', '360'], '--height requires --width');
+    const r = runCli(f, [f.html, '--verify', '--screenshot', 'shot.png', '--height', '360']);
+    expect(r.status).toBe(2);
+    expect(r.stdout).toBe('');
+    expect(r.stderrLines[0]).toContain('--height requires --width');
+    expect(r.stderrLines[1]).toContain('[--width N [--height N]]');
+    expect(argvLog(f)).toEqual([]);
+  }, TEST_TIMEOUT);
+
+  test('--width and --height must be positive numbers', () => {
+    expectGuard([f.html, '--screenshot', 'shot.png', '--width', '0'], '--width must be > 0');
+    expectGuard([f.html, '--screenshot', 'shot.png', '--width', '-100'], '--width must be > 0');
+    expectGuard([f.html, '--screenshot', 'shot.png', '--width', '800', '--height', '0'], '--height must be > 0');
+    expectGuard([f.html, '--screenshot', 'shot.png', '--width', '800', '--height', '-20'], '--height must be > 0');
   }, TEST_TIMEOUT);
 
   test('screenshot option before any --screenshot', () => {
     expectGuard([f.html, '--width', '800', '--screenshot', 'shot.png'], 'screenshot option given before --screenshot');
+    expectGuard([f.html, '--height', '360', '--screenshot', 'shot.png'], 'screenshot option given before --screenshot');
   }, TEST_TIMEOUT);
 });
 
@@ -316,6 +336,8 @@ const SUCCESS_CASES = {
   cleanPdf: { args: (f) => [f.html, '--timeout', '5000', '--pdf', path.join(f.dir, 'clean.pdf')], opts: { pageErrs: '[]' } },
   waitSelector: { args: (f) => [f.html, '--timeout', '5000', '--wait-selector', '#done', '--eval', 'document.title'] },
   serveRoot: { args: (f) => [f.html, '--timeout', '5000', '--serve-root', f.dir, '--pdf', path.join(f.dir, 'root.pdf')] },
+  widthOnlyShot: { args: (f) => [f.html, '--timeout', '5000', '--screenshot', path.join(f.dir, 'w.png'), '--width', '800'] },
+  heightBeforeWidthShot: { args: (f) => [f.html, '--timeout', '5000', '--screenshot', path.join(f.dir, 'hw.png'), '--viewport-only', '--height', '360', '--width', '1280'] },
 } satisfies Record<string, SuccessCase>;
 
 type SuccessKey = keyof typeof SUCCESS_CASES;
@@ -422,6 +444,20 @@ describe.skipIf(isWin)('gstack-render CLI: output contract through the browse fa
     expect(evalAt).toBeGreaterThan(pollAt);
   }, BATCH_TIMEOUT);
 
+  test('--width alone preserves 4:3 default aspect and --height before --width applies both dimensions', async () => {
+    const wRun = (await successRuns()).widthOnlyShot;
+    expect(wRun.r.status).toBe(0);
+    expect(argvLog(wRun.f)).toContain('viewport 800x600 --tab-id 7');
+    expect(argvLog(wRun.f)).toContain('viewport 1280x720 --tab-id 7');
+
+    const hwRun = (await successRuns()).heightBeforeWidthShot;
+    expect(hwRun.r.status).toBe(0);
+    const log = argvLog(hwRun.f);
+    expect(log).toContain('viewport 1280x360 --tab-id 7');
+    expect(log.some((l) => /^screenshot --viewport \S+\/gstack-render-0\.png --tab-id 7$/.test(l))).toBe(true);
+    expect(log).toContain('viewport 1280x720 --tab-id 7');
+  }, BATCH_TIMEOUT);
+
   test('a successful render exits promptly: no dangling runProc timer holds the process after its output', async () => {
     const runs = await successRuns();
     for (const [key, { r }] of Object.entries(runs)) {
@@ -469,6 +505,26 @@ describe.skipIf(isWin)('gstack-render CLI: failure path', () => {
     expect(r.stdoutLines).toEqual(['ENGINE=browse']);
     expect(r.stderrLines[0]).toBe(`ERROR: HTML file not found: ${missing}`);
     expect(argvLog(f)).toEqual([]);
+  }, TEST_TIMEOUT);
+
+  test('with --verify, a render failure exits 2 (runtime error) instead of 1 (diagram defect)', () => {
+    const r = runCli(f, [f.html, '--verify', '--eval', 'window.__svg', '--out', path.join(f.dir, 'never.svg')], { fail: 'goto' });
+    expect(r.status).toBe(2);
+    expect(r.stdoutLines).toEqual(['ENGINE=browse']);
+    expect(r.stderrLines[0]).toBe('ERROR: browse goto failed: fake browse: goto refused');
+  }, TEST_TIMEOUT);
+
+  test('with --verify, user --eval expression is passed unmodified (no wrapper) even when containing await', () => {
+    const outSvg = path.join(f.dir, 'unwrapped.svg');
+    const expr = '(async () => await Promise.resolve("<svg/>"))()';
+    resetFake(f);
+    const r = runCli(f, [f.html, '--verify', '--eval', expr, '--out', outSvg]);
+    // The fake writes non-SVG bytes; verify stage fails/errors cleanly, and the user step itself was never wrapped.
+    expect(r.status).not.toBeNull();
+    expect([0, 1, 2]).toContain(r.status!);
+    const log = argvLog(f);
+    expect(log.some((l) => l.startsWith(`js ${expr} --out `))).toBe(true);
+    expect(log.some((l) => l.includes('__gstackVerifyQueue'))).toBe(false);
   }, TEST_TIMEOUT);
 });
 
@@ -543,5 +599,10 @@ describe('gstack-render CLI: neither browser available', () => {
     expect(out.stderrLines[0]).toContain('GSTACK_BROWSE_BIN');
     expect(out.stderrLines[0]).toContain('(NEEDS_ASIDE: GSTACK_SKIP_ASIDE=1');
     expect(fs.existsSync(path.join(stage, 'out.pdf'))).toBe(false);
+
+    // With --verify, missing browser engine exits 2 (runtime error), not 1 (diagram defect).
+    fs.copyFileSync(path.join(ROOT, 'lib/diagram-verify.ts'), path.join(stage, 'lib/diagram-verify.ts'));
+    const rv = spawnSync(BUN, [path.join(stage, 'bin/gstack-render.ts'), html, '--verify', '--eval', '1'], { encoding: 'utf8', env, timeout: TEST_TIMEOUT });
+    expect(rv.status).toBe(2);
   }, TEST_TIMEOUT);
 });

@@ -94,15 +94,17 @@ describe('complete native Codex output', () => {
   });
 
   test('plan mode preserves developer authority and real user approval gates', () => {
-    const output = read('office-hours');
+    const output = read('office-hours') + readComplete('office-hours');
     expect(output).toContain('In plan mode follow the actual developer-controlled plan contract');
     expect(output).toContain('prose does not change collaboration mode');
     expect(output).toContain('This skill produces design docs or decision memos, not code.');
     expect(output).toContain('plain-text question');
     expect(output).toContain('still needs explicit approval; writing the recommendation in prose and continuing is the failure this gate prevents.');
     expect(output).toContain('Do NOT proceed to Phase 4.25, 4.5, 5 or 6');
-    expect(output).toContain('DONE — design doc or memo APPROVED');
-    expect(read('plan-eng-review')).toContain('NO UNRESOLVED DECISIONS');
+    expect(output).toContain('Approve — mark Status: APPROVED');
+    expect(output).toContain('the unapproved file stays Status: DRAFT');
+    expect(output).toContain('Once the design doc is APPROVED, deliver the closing sequence.');
+    expect(readComplete('plan-eng-review')).toContain('NO UNRESOLVED DECISIONS');
   });
 
   test('ship documentation keeps full workflow and JSON completion without auto-approving gates', () => {
@@ -124,7 +126,7 @@ describe('complete native Codex output', () => {
 
   test('other-host workflows retain their legacy execution paths and review dimensions', () => {
     const claude = (skill: string, section?: string): string => readFileSync(join(rendered, skill, section ? `sections/${section}.md` : 'SKILL.md'), 'utf8');
-    expect(claude('office-hours')).toContain('Claude subagent');
+    expect(claude('office-hours')).toContain('second opinion');
     expect(claude('office-hours', 'design-and-handoff')).toContain('Use the Agent tool');
     expect(claude('spec', 'gate-and-file')).toContain('claude -p');
     expect(claude('ship', 'documentation')).toContain('subagent_type: "general-purpose"');

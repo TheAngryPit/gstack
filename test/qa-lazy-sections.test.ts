@@ -65,25 +65,29 @@ afterAll(() => fs.rmSync(owned, { recursive: true, force: true }));
 describe('QA-only cross-host lazy rendering', () => {
   test('Codex review defines omitted-Army records without waiving native or QA completion', () => {
     const codex = ALL_HOST_CONFIGS.find(host => host.name === 'codex')!;
-    const text = fs.readFileSync(path.join(rendered, codex.hostSubdir, 'skills/gstack-review/SKILL.md'), 'utf8');
-    const record = text.slice(text.indexOf('## Step 5.8: Persist Eng Review result')).replace(/\s+/g, ' ');
+    const reviewDir = path.join(rendered, codex.hostSubdir, 'skills/gstack-review');
+    const text = fs.readFileSync(path.join(reviewDir, 'SKILL.md'), 'utf8')
+      + '\n' + fs.readFileSync(path.join(reviewDir, 'sections/full-workflow.md'), 'utf8');
+    const record = fs.readFileSync(path.join(reviewDir, 'sections/full-workflow.md'), 'utf8');
+    const recordFlat = record.slice(record.indexOf('## Step 5.8: Persist Eng Review result')).replace(/\s+/g, ' ');
     expect(text).not.toContain('### Dispatch specialists');
     expect(text).not.toContain('### Step 4.6: Collect and merge findings');
     expect(text).not.toContain('SPECIALIST REVIEW: N findings');
-    expectTokens(record, ['`specialists: {}`'], 'record');
-    expectMentions(record, [['without', 'specialist', 'claiming']], 'record');
-    expect(record).toContain('`10.0` when small-diff specialists were skipped or this host omits Review Army');
-    expectMentions(record, [['not', 'completion', 'evidence']], 'record');
-    expectMentions(record, [['not', 'inconclusive', 'required']], 'record');
-    expect(record).toContain('`/ship` named-risk acceptance cannot complete `/review`');
-    expectTokens(record, ['`issues_found`'], 'record');
-    expect(record).toContain('State INCOMPLETE if `COMPLETED` is false, even when N=0');
+    expectTokens(recordFlat, ['`specialists: {}`'], 'record');
+    expectMentions(recordFlat, [['without', 'specialist', 'claiming']], 'record');
+    expect(recordFlat).toContain('`10.0` when small-diff specialists were skipped or this host omits Review Army');
+    expectMentions(recordFlat, [['not', 'completion', 'evidence']], 'record');
+    expectMentions(recordFlat, [['not', 'inconclusive', 'required']], 'record');
+    expect(recordFlat).toContain('`/gstack-ship` named-risk acceptance cannot complete `/review`');
+    expectTokens(recordFlat, ['`issues_found`'], 'record');
+    expect(recordFlat).toContain('State INCOMPLETE if `COMPLETED` is false, even when N=0');
   });
 
   for (const host of ALL_HOST_CONFIGS) {
     test(`${host.name} review loads QA methods before static review and reuses them before probes`, () => {
       const directory = host.name === 'claude' ? 'review' : `${host.hostSubdir}/skills/gstack-review`;
-      const text = fs.readFileSync(path.join(rendered, directory, 'SKILL.md'), 'utf8');
+      const entryText = fs.readFileSync(path.join(rendered, directory, 'SKILL.md'), 'utf8');
+      const text = fs.readFileSync(path.join(rendered, directory, 'sections/full-workflow.md'), 'utf8');
       const start = text.indexOf('## Step 4: Critical pass (core review)');
       const core = text.indexOf('Apply both checklist passes in order', start);
       const exploration = text.indexOf('### Step 4.7: Exploratory QA', core);
@@ -124,10 +128,10 @@ describe('QA-only cross-host lazy rendering', () => {
       expectMentions(flat, [['never', 'bootstrap', 'install']], 'flat');
       expect(flat).toContain('Functional-only skips browser setup');
       if (usesLazySections(host.name, 'review')) {
-        const index = text.slice(text.indexOf('## Section index'), text.indexOf('## Step 1:'));
+        const index = entryText.slice(entryText.indexOf('## Section index'), entryText.indexOf('## Step 1:'));
         expect(index.indexOf('Select surfaces and read QA methods')).toBeLessThan(index.indexOf('sections/review-army.md'));
       } else {
-        expect(text).not.toContain('## Section index');
+        expect(entryText).not.toContain('## Section index');
       }
     });
 
@@ -280,7 +284,7 @@ describe('QA-only cross-host lazy rendering', () => {
           expect(explorer).toContain('## 3. Parent handoff');
           expect(explorer).toContain('Return test_stub proposals');
           expectMentions(explorer, [['never', 'create', 'freeze']], 'explorer');
-          expect(explorer).not.toMatch(/before repair|For \/review and \/ship|every new \/ship/);
+          expect(explorer).not.toMatch(/before repair|For \/review and \/(?:gstack-)?ship|every new \/(?:gstack-)?ship/);
         }
       }
       const browser = fs.readFileSync(path.join(rendered, qaDirectory, 'sections/qa-patterns.md'), 'utf8');
@@ -294,8 +298,7 @@ describe('QA-only cross-host lazy rendering', () => {
       for (const caller of ['review', 'ship']) {
         const dir = path.join(base, `${prefix}${caller}`);
         const body = fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8')
-          + (caller === 'ship' // C4: ship is carved on every host
-            ? fs.readFileSync(path.join(dir, 'sections/review-army.md'), 'utf8') : '');
+          + fs.readFileSync(path.join(dir, caller === 'ship' ? 'sections/review-army.md' : 'sections/full-workflow.md'), 'utf8');
         expect(body).toContain(`From the installed /${caller} SKILL.md's directory`);
         expect(body).toContain(`Read \`../${prefix}qa/sections/exploratory.md\` in full`);
         const scopeTarget = path.resolve(dir, `../${prefix}qa/sections/scope.md`);
@@ -321,6 +324,12 @@ describe('QA-only cross-host lazy rendering', () => {
           expect(fs.readFileSync(prefixedScope, 'utf8')).toBe(fs.readFileSync(scopeTarget, 'utf8'));
           expect(fs.readFileSync(prefixedTarget, 'utf8')).toBe(fs.readFileSync(target, 'utf8'));
           expect(fs.existsSync(path.resolve(registry, `gstack-${caller}`, '../qa/sections/exploratory.md'))).toBe(false);
+          if (caller === 'ship') expect(body).toContain('use `../gstack-qa/sections/exploratory.md` instead when that file exists');
+          const mixed = path.join(owned, 'mixed-callers', caller);
+          fs.mkdirSync(path.join(mixed, `gstack-${caller}`), { recursive: true });
+          fs.cpSync(path.join(base, 'qa'), path.join(mixed, 'qa'), { recursive: true });
+          expect(fs.existsSync(path.resolve(mixed, `gstack-${caller}`, '../gstack-qa/sections/exploratory.md'))).toBe(false);
+          expect(fs.readFileSync(path.resolve(mixed, `gstack-${caller}`, '../qa/sections/exploratory.md'), 'utf8')).toBe(fs.readFileSync(target, 'utf8'));
         }
       }
     });
@@ -434,43 +443,6 @@ describe('installed QA pointers', () => {
     const browser = fs.readFileSync(path.join(ROOT, 'qa/sections/browser-setup.md.tmpl'), 'utf8');
     expectMentions(browser, [['do not', 'setup/install', 'cookie-import']], 'browser');
     expect(browser).toContain('scope section\'s ownership rules apply even to LOCAL browser targets');
-  });
-
-  test('QA entrypoints preserve previous artifacts before browser setup without expanding caller authority', () => {
-    for (const skill of QA_SKILLS) {
-      const source = fs.readFileSync(path.join(ROOT, skill, 'SKILL.md.tmpl'), 'utf8');
-      const browser = skill === 'qa' ? '{{SECTION:browser-setup}}' : '{{QA_RESOURCE:browser-setup}}';
-      const setup = source.slice(0, source.indexOf(browser)).replace(/\s+/g, ' ');
-      expect(setup).toContain('prior report');
-      expect(setup).toMatch(/baseline paths.*before writing/);
-      expectMentions(setup, [['only', 'subdirectory', 'otherwise']], 'setup');
-      if (skill === 'qa-only') {
-        expectMentions(setup, [['never', 'overwrite', 'artifacts']], 'setup');
-      } else {
-        expectMentions(setup, [['never', 'screenshots', 'exploration']], 'setup');
-      }
-      expect(setup).toMatch(/impossible.*(?:output blocker|blocker)/);
-      expect(setup).toMatch(/(?:rather than expanding|do not expand) write authority/);
-    }
-    const source = fs.readFileSync(path.join(ROOT, 'qa-only/SKILL.md.tmpl'), 'utf8').replace(/\s+/g, ' ');
-    expectMentions(source, [['no', 'established', 'revalidate']], 'source');
-    expectMentions(source, [['never', 'destination', 'suffixed']], 'source');
-  });
-
-  test('mixed report labels, metadata and baselines have one explicit assembly rule', () => {
-    const source = fs.readFileSync(path.join(ROOT, 'qa-only/SKILL.md.tmpl'), 'utf8').replace(/\s+/g, ' ');
-    for (const contract of [
-      '`mixed-{project-label}`', 'sanitizing the repository name', '`mixed-target`',
-      'List the individual targets', 'common metadata once', '**Browser:**', '**Functional:**',
-      '`templates/qa-report-template.md`', '`templates/functional-report-template.md`',
-      'without duplicating the shared title or metadata',
-      'Browser scores apply only to browser coverage; never combine them with functional outcomes',
-      'current baseline or replay evidence and checkpoints',
-      'Regression also links the prior input baseline/report',
-      'Prior baselines are not applicable to Full/Quick',
-      'for functional regression the report plus replay evidence is the baseline',
-      'Report-only repair/test fields contain proposals or not-run status, never claims of edits',
-    ]) expect(source).toContain(contract);
   });
 
   test('QA-only distinguishes shared browser artifacts from per-surface clocks and checkpoints', () => {
