@@ -37,13 +37,15 @@ type ApiState = {
 
 const workflowIds: Record<string, string> = {
   'free-tests.yml': '101',
-  'windows-free-tests.yml': '102',
+  'quality-gate.yml': '102',
   'codex-native-parity.yml': '103',
+  'actionlint.yml': '104',
 };
 const jobNames: Record<string, string> = {
-  'free-tests.yml': 'free-tests',
-  'windows-free-tests.yml': 'windows-free-tests',
+  'free-tests.yml': 'free-suite',
+  'quality-gate.yml': 'quality',
   'codex-native-parity.yml': 'parity',
+  'actionlint.yml': 'actionlint',
 };
 
 async function githubFixture(state: ApiState) {
@@ -573,9 +575,11 @@ describe('gstack update candidate CLI', () => {
   test.each([
     ['pending run', (state: ApiState) => { state.workflowRunStatus = 'in_progress'; }],
     ['failed run', (state: ApiState) => { state.workflowConclusion = 'failure'; }],
-    ['missing required job', (state: ApiState) => { state.missingJobs = ['free-tests']; }],
-    ['queued required job', (state: ApiState) => { state.jobStatus['free-tests'] = 'queued'; }],
+    ['missing required job', (state: ApiState) => { state.missingJobs = ['free-suite']; }],
+    ['queued required job', (state: ApiState) => { state.jobStatus['free-suite'] = 'queued'; }],
     ['failed required job', (state: ApiState) => { state.jobConclusion['parity'] = 'failure'; }],
+    ['failed quality job', (state: ApiState) => { state.jobConclusion['quality'] = 'failure'; }],
+    ['missing actionlint job', (state: ApiState) => { state.missingJobs = ['actionlint']; }],
   ] as Array<[string, (state: ApiState) => void]>)('does not authorize a candidate with %s', async (_label, mutate) => {
     const fx = makeFixture();
     const target = publish(fx);
@@ -625,6 +629,26 @@ describe('gstack update candidate CLI', () => {
     } finally { api.stop(); }
   });
 
+  test('native Windows requires separate qualification and persists no candidate', async () => {
+    const fx = makeFixture();
+    const target = publish(fx);
+    const state = initialApiState(target);
+    const api = await githubFixture(state);
+    try {
+      const previous = git(fx.install, 'rev-parse', 'HEAD');
+      const resolved = await run(fx, api.url, resolver(fx), ['resolve']);
+      expect(resolved.status, resolved.stderr).toBe(0);
+      fs.writeFileSync(path.join(fx.bin, 'uname'), '#!/bin/sh\nprintf "MINGW64_NT-10.0\\n"\n', { mode: 0o755 });
+      const verified = await run(fx, api.url, resolver(fx), ['verify']);
+      expect(verified.stdout).toContain('UPDATE_FAILED windows_qualification_unavailable');
+      fs.unlinkSync(path.join(fx.stateDir, 'update-candidate'));
+      const attempted = await run(fx, api.url, resolver(fx), ['resolve']);
+      expect(attempted.stdout).toContain('UPDATE_FAILED windows_qualification_unavailable');
+      expect(fs.existsSync(path.join(fx.stateDir, 'update-candidate'))).toBe(false);
+      expect(git(fx.install, 'rev-parse', 'HEAD')).toBe(previous);
+    } finally { api.stop(); }
+  });
+
   test.each(['browse/src/cli.ts', 'bin/gstack-global-discover.ts'])('defers before activation when a candidate changes generated runtime input %s', async (source) => {
     const fx = makeFixture();
     const sourcePath = path.join(fx.seed, source);
@@ -634,11 +658,13 @@ describe('gstack update candidate CLI', () => {
     git(fx.seed, 'commit', '-q', '-m', 'runtime source changes');
     git(fx.seed, 'push', '-q', 'origin', 'main');
     const target = git(fx.seed, 'rev-parse', 'HEAD');
-    const api = await githubFixture(initialApiState(target));
+    const state = initialApiState(target);
+    const api = await githubFixture(state);
     try {
       const resolved = await run(fx, api.url, resolver(fx), ['resolve']);
       expect(resolved.status).not.toBe(0);
       expect(resolved.stdout).toContain('UPDATE_FAILED runtime_build_required');
+      expect(state.runListCount).toEqual(Object.fromEntries(Object.keys(workflowIds).map(name => [name, 1])));
       expect(fs.existsSync(path.join(fx.stateDir, 'update-candidate'))).toBe(false);
       expect(git(fx.install, 'rev-parse', 'HEAD')).not.toBe(target);
     } finally { api.stop(); }

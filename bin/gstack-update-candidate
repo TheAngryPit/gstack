@@ -12,10 +12,15 @@ TRUSTED_REPOSITORY="TheAngryPit/gstack"
 
 # Each workflow is identified by repository + canonical path + exact workflow
 # ID, then gated by its stable aggregate job. Optional jobs may be skipped.
-WORKFLOWS=(free-tests.yml windows-free-tests.yml codex-native-parity.yml)
-JOBS=(free-tests windows-free-tests parity)
+WORKFLOWS=(free-tests.yml codex-native-parity.yml quality-gate.yml actionlint.yml)
+JOBS=(free-suite parity quality actionlint)
 
 fail() { printf 'UPDATE_FAILED %s\n' "$1"; exit 1; }
+require_host_qualification() {
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*|Windows_NT) fail windows_qualification_unavailable ;;
+  esac
+}
 gh_api() {
   GSTACK_HOME="$STATE_DIR" _gstack_egress_run open update-check github.com github-actions-read "update_check!=false" --no-payload gh api "$@"
 }
@@ -124,7 +129,7 @@ resolve_candidate() {
   fetched_sha="$(git -C "$GSTACK_DIR" rev-parse "$remote_sha^{commit}" 2>/dev/null)" || fail invalid_candidate_commit
   [ "$fetched_sha" = "$remote_sha" ] || fail candidate_ref_changed
   git -C "$GSTACK_DIR" merge-base --is-ancestor "$previous" "$remote_sha" 2>/dev/null || fail candidate_diverged
-  runtime_inputs_unchanged "$previous" "$remote_sha" || fail runtime_build_required
+  require_host_qualification
   tree="$(git -C "$GSTACK_DIR" rev-parse "$remote_sha^{tree}" 2>/dev/null)" || fail candidate_tree_unavailable
   version="$(git -C "$GSTACK_DIR" show "$remote_sha:VERSION" 2>/dev/null | tr -d '[:space:]')"
   echo "$version" | grep -qE '^[0-9]+([.][0-9]+)+$' || fail candidate_version_invalid
@@ -142,6 +147,7 @@ resolve_candidate() {
     runs="${runs}$(printf '%s_run=%s\n%s_attempt=%s\n%s_id=%s' \
       "${workflow%%.*}" "${run%%$'\t'*}" "${workflow%%.*}" "${run#*$'\t'}" "${workflow%%.*}" "$workflow_id")"$'\n'
   done
+  runtime_inputs_unchanged "$previous" "$remote_sha" || fail runtime_build_required
   save_candidate "$repo" "$previous" "$remote_sha" "$tree" "$version" "$runs" || fail candidate_save_failed
   printf 'UPGRADE_AVAILABLE %s %s %s\n' "$local_version" "$version" "$remote_sha"
 }
@@ -149,6 +155,7 @@ resolve_candidate() {
 verify_candidate() {
   local repo origin origin_repo candidate previous tree version workflow job workflow_id expected_run expected_attempt expected_id run i remote_host
   [ -f "$CANDIDATE_FILE" ] || fail candidate_missing
+  require_host_qualification
   [ "$(record_value schema)" = 1 ] || fail candidate_schema_invalid
   repo="$(record_value repository)"; [ "$repo" = "$TRUSTED_REPOSITORY" ] || fail candidate_repository_invalid
   previous="$(record_value previous)"; candidate="$(record_value commit)"; tree="$(record_value tree)"; version="$(record_value version)"

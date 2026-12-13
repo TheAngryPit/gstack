@@ -23,6 +23,22 @@ test('only downstream free validation workflows are active', () => {
   }
 });
 
+test('the update resolver requires every active main-push workflow and actual job name', () => {
+  const script = readFileSync(resolve(root, 'bin/gstack-update-candidate'), 'utf8');
+  const workflows = script.match(/^WORKFLOWS=\(([^)]+)\)$/m)?.[1]?.split(' ') ?? [];
+  const jobs = script.match(/^JOBS=\(([^)]+)\)$/m)?.[1]?.split(' ') ?? [];
+  expect(workflows.toSorted()).toEqual(allowed);
+  expect(jobs).toHaveLength(workflows.length);
+  for (const [index, file] of workflows.entries()) {
+    const workflow = Bun.YAML.parse(readFileSync(resolve(active, file), 'utf8')) as {
+      on: { push: { branches: string[] } };
+      jobs: Record<string, { name?: string }>;
+    };
+    expect(workflow.on.push.branches).toEqual(['main']);
+    expect(Object.entries(workflow.jobs).map(([id, job]) => job.name ?? id)).toContain(jobs[index]);
+  }
+});
+
 for (const file of ['evals.yml', 'evals-periodic.yml']) {
   test(`${file}: archived paid jobs retain their official-origin restriction`, () => {
     const source = readFileSync(resolve(root, '.github/upstream-workflows', file), 'utf8');

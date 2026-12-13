@@ -111,15 +111,22 @@ directories for the symlink platforms are not built yet.
 ### Fork-aware automatic upgrades
 
 For the trusted `TheAngryPit/gstack` origin, the session-start checker resolves
-its `main` commit. It pins the full SHA and accepts a candidate only when the
-`free-tests.yml`, `windows-free-tests.yml`, and `codex-native-parity.yml` workflows each have a
-successful `push` run for that exact SHA, on `main`, in the canonical repository,
-with the latest run attempt and required aggregate job successful. The
-Windows-free-tests and Codex-parity workflows include a `main` push trigger so
-those checks can certify a fork commit. Same-version commits are eligible;
-the checker keys discovery and snoozes by SHA. Missing or unavailable evidence,
-pending runs, failed jobs, origin mismatch, dirty source, or non-fast-forward
-history defers the update.
+its `main` commit. It pins the full SHA and requires these four jobs on
+successful `push` runs for that SHA in the canonical repository, at the latest
+run attempt:
+
+- `free-tests.yml`: `free-suite`
+- `codex-native-parity.yml`: `parity`
+- `quality-gate.yml`: `quality`
+- `actionlint.yml`: `actionlint`
+
+The fork currently runs these jobs on Linux. Native Windows activation requires
+separate qualification and defers with `windows_qualification_unavailable`.
+A candidate that changes compiled runtime inputs defers with
+`runtime_build_required`, even when all four checks pass. Same-version commits
+are eligible. The checker keys discovery and snoozes by SHA. Missing or
+unavailable evidence, pending runs, failed jobs, origin mismatch, dirty source,
+or non-fast-forward history defers the update.
 
 Activation is owned by `bin/gstack-session-update`, which revalidates the
 persisted candidate against current workflow identities, run attempts and jobs
