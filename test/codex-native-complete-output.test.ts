@@ -94,7 +94,7 @@ describe('complete native Codex output', () => {
   });
 
   test('plan mode preserves developer authority and real user approval gates', () => {
-    const output = read('office-hours');
+    const output = read('office-hours') + readComplete('office-hours');
     expect(output).toContain('In plan mode follow the actual developer-controlled plan contract');
     expect(output).toContain('prose does not change collaboration mode');
     expect(output).toContain('This skill produces design docs or decision memos, not code.');
@@ -102,7 +102,7 @@ describe('complete native Codex output', () => {
     expect(output).toContain('still needs explicit approval; writing the recommendation in prose and continuing is the failure this gate prevents.');
     expect(output).toContain('Do NOT proceed to Phase 4.25, 4.5, 5 or 6');
     expect(output).toContain('DONE — design doc or memo APPROVED');
-    expect(read('plan-eng-review')).toContain('NO UNRESOLVED DECISIONS');
+    expect(readComplete('plan-eng-review')).toContain('NO UNRESOLVED DECISIONS');
   });
 
   test('ship documentation keeps full workflow and JSON completion without auto-approving gates', () => {
