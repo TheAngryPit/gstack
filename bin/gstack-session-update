@@ -81,6 +81,7 @@ install_recovery_runner() {
   cp "$GSTACK_DIR/bin/gstack-session-update" "$lib/gstack-session-update" || return 1
   cp "$GSTACK_DIR/bin/gstack-state-root.sh" "$lib/gstack-state-root.sh" || return 1
   cp "$GSTACK_DIR/bin/gstack-install-registry.sh" "$lib/gstack-install-registry.sh" || return 1
+  cp "$GSTACK_DIR/bin/gstack-lock.sh" "$lib/gstack-lock.sh" || return 1
   chmod 700 "$lib/gstack-session-update" || return 1
   tmp="$bundle/source-path.tmp.$$"
   printf '%s\n' "$GSTACK_DIR" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$bundle/source-path" || return 1
