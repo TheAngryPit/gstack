@@ -28,11 +28,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { PregateFile } from './headless-artifacts';
-import { CHECKS, pregateMirrorPath, readPregateFile, verifyPregate, PREGATE_OUT_REL } from './pregate/index';
+import { mirrorGap, pregateMirrorPath, readPregateFile, verifyPregate, PREGATE_OUT_REL } from './pregate/index';
 import { exceptionConsumerProblem, flakyExceptionLines } from './pregate/flaky-exception';
 import { ensureTmpExcluded, restamp, versionAtRef } from './restamp';
 import type { ResultCodeName } from './result-codes';
-import { extractReceipt, readyTailLines, type ReadyTail } from './ship-receipt';
+import { extractReceipt, readyTailLines } from './ship-receipt';
 import { bindShippedReceipt } from './ship-receipt-depth';
 import { isUnavailable, loadPolicyFromBase, type LoadedPolicy } from './ship-policy';
 import { finishPlanLine, readyPlan } from './plan-record';
@@ -41,7 +41,7 @@ import {
   type AttemptRecord, type QueueFailure,
 } from '../crew/lib/ship-queue-gate';
 import { wtreeFingerprint } from './script-invocation';
-import { nowIso, persist, readyNoteUnpushed, readyPath, repoIdentity } from '../crew/lib/ship-queue-train-record';
+import { nowIso, persistReadyReceipt, readyNoteUnpushed, readyPath, repoIdentity } from '../crew/lib/ship-queue-train-record';
 import { buildReceipt, type TreeReceipt } from './tree-receipt';
 import { gateAcceptance } from './gate-dispositions';
 
@@ -161,6 +161,21 @@ const suiteOf = (r: Record<string, unknown>) => String((r.check_suite as { id?: 
 const PASSING = ['success', 'skipped', 'neutral'];
 
 /**
+ * The cancelled runs latestRunPerName judges by a newer run of the same app and check name that passed or is still
+ * running, such as a pull_request run that concurrency: cancel-in-progress cancelled when the next run on the same head
+ * started (#4807). gstack-pr-wait leaves these out before keeping the worst bucket per name, so the check reads as that
+ * newer run (pass or pending), as ready reads it; every other older run still gates there.
+ */
+export function replacedCancels<T extends CheckRun & { conclusion?: unknown }>(runs: T[]): Set<T> {
+  const winners = new Map(latestRunPerName(runs).map(r => [checkKey(r), r] as const).filter(([k]) => k !== null));
+  return new Set(runs.filter(r => {
+    const key = checkKey(r);
+    const by = key === null ? undefined : winners.get(key);
+    return r.status === 'completed' && r.conclusion === 'cancelled' && !!by && by !== r && (by.status !== 'completed' || PASSING.includes(String(by.conclusion)));
+  }));
+}
+
+/**
  * A CI_SUPERSEDED line for each red run whose check counts by a passing newer run from another check suite, such as a
  * branch-only dispatch that replaced a red pull_request run, which tested the merge with the base (reports/GSTA-461.md
  * item 7). It only warns: the verdict is latestRunPerName's. A rerun in the same suite prints nothing.
@@ -260,22 +275,6 @@ function gateEvidence(ctx: QueueContext, pr: string, head: string, attempt: Atte
   return { ok: false, line: `gate-evidence: missing for ${head.slice(0, 12)} (gate-ahead --record, or --gate-exit 0 --gate-log <file>)` };
 }
 
-/**
- * Why a by-tree pregate mirror cannot stand in for this checkout's own
- * record, or null. The mirror is keyed by tree alone, so any pregate run
- * anywhere mints one; what the lane case needs from it is the test tier that
- * `gstack-pregate --stage tests --remote` ran in the clone, so the mirror
- * must hold every tests-stage check (a `--only timing` or preflight-only run
- * is not evidence), be recorded against the same base, and not come from
- * `--policy-from head`.
- */
-function mirrorGap(file: PregateFile, base: string): string | null {
-  if (!(file.base ?? '').startsWith(`origin/${base}@`)) return `recorded against ${file.base ?? 'no base'}, not origin/${base}`;
-  if (file.policy?.startsWith('head ')) return 'recorded under the unreviewed head policy';
-  const missing = CHECKS.filter(c => c.stage === 'tests' && !file.checks.some(k => k.id === c.id)).map(c => c.id);
-  return missing.length ? `a run without the tests stage (${missing.join(', ')})` : null;
-}
-
 function gateLine(policy: LoadedPolicy, attempt: AttemptRecord | null): string {
   const p = policy.policy;
   const rec = attempt ? `attempt=${attempt.attempt} gated_tree=${attempt.gated_tree.slice(0, 12)} ${attempt.result ? `exit=${attempt.result.exit}` : 'not recorded'}` : 'none';
@@ -295,9 +294,13 @@ export function refreshBase(ctx: QueueContext): QueueFailure | null {
 /**
  * TRIAL_MERGES (rule 14): each open PR into the base that changes a path this PR changes, trial-merged with this head by git
  * merge-tree; one line per such PR, or a MISSING line when gh or the fetch cannot tell. A PR from a fork is an outside
- * contribution, not a sibling lane: it is labelled and never fetched or merged (outside code is read as text only).
+ * contribution, not a sibling lane: it is labelled and never fetched or merged (outside code is read as text only). Heads this
+ * clone lacks come down in one git fetch, then one at a time if that fails, all within GSTACK_TRIAL_FETCH_TIMEOUT_MS (default
+ * 60 s); a head still missing when the time runs out gets a TRIAL_FETCH_STALLED line, which ready refuses (GST-3460).
  */
-export function trialMergeLines(ctx: QueueContext, pr: string, head: string, changed: readonly string[]): string[] {
+export const TRIAL_FETCH_STALLED = 'the trial-merge fetch time limit ran out';
+
+export function trialMergeLines(ctx: QueueContext, pr: string, head: string, changed: readonly string[], progress?: (line: string) => void): string[] {
   const list = ctx.gh(['pr', 'list', '--state', 'open', '--base', ctx.base, '--limit', '200', '--json', 'number,headRefOid,files,isCrossRepository']);
   let open: Array<{ number: number; headRefOid: string; files?: Array<{ path: string }>; isCrossRepository?: boolean }> | undefined;
   try { open = list.ok ? JSON.parse(list.out) : undefined; } catch { open = undefined; }
@@ -307,11 +310,27 @@ export function trialMergeLines(ctx: QueueContext, pr: string, head: string, cha
   const siblings = others.map(p => ({ ...p, shared: (p.files ?? []).map(f => f.path).filter(f => own.has(f)) })).filter(p => p.shared.length);
   if (!siblings.length) return [`TRIAL_MERGES: none share a file (${others.length} open PRs checked)`];
   const remote = ctx.remote ?? 'origin';
+  const has = (sha: string) => git(ctx.repoRoot, ['cat-file', '-e', `${sha}^{commit}`]).ok;
+  const limitMs = Number(process.env.GSTACK_TRIAL_FETCH_TIMEOUT_MS) || 60_000;
+  const deadline = Date.now() + limitMs;
+  let missing = siblings.filter(p => !p.isCrossRepository && !has(p.headRefOid));
+  let stalled = false;
+  if (missing.length) {
+    const refs = missing.map(p => `refs/pull/${p.number}/head`);
+    progress?.(`TRIAL_MERGES: fetching ${refs.length} PR head(s) from ${remote} (time limit ${Math.ceil(limitMs / 1000)} s): ${refs.slice(0, 5).join(' ')}${refs.length > 5 ? ` (+${refs.length - 5} more)` : ''}`);
+    stalled = git(ctx.repoRoot, ['fetch', '--no-tags', '-q', remote, ...refs], undefined, undefined, limitMs).status === null;
+    missing = missing.filter(p => !has(p.headRefOid));
+    for (const p of stalled ? [] : missing) {
+      const left = deadline - Date.now();
+      if (left <= 0 || git(ctx.repoRoot, ['fetch', '--no-tags', '-q', remote, `refs/pull/${p.number}/head`], undefined, undefined, left).status === null) { stalled = true; break; }
+    }
+  }
   return siblings.map(p => {
     const at = `#${p.number} ${p.headRefOid.slice(0, 12)} shares ${p.shared.slice(0, 5).join(', ')}${p.shared.length > 5 ? ` (+${p.shared.length - 5} more)` : ''}`;
     if (p.isCrossRepository) return `TRIAL_MERGES: ${at}: outside PR from a fork, not a sibling lane; not trial-merged (rule 19)`;
-    if (!git(ctx.repoRoot, ['cat-file', '-e', `${p.headRefOid}^{commit}`]).ok) git(ctx.repoRoot, ['fetch', '--no-tags', '-q', remote, `refs/pull/${p.number}/head`]);
-    if (!git(ctx.repoRoot, ['cat-file', '-e', `${p.headRefOid}^{commit}`]).ok) return `TRIAL_MERGES: ${at}: MISSING: its head is not in this clone after git fetch ${remote} refs/pull/${p.number}/head, so no trial merge ran`;
+    if (!has(p.headRefOid)) return stalled
+      ? `TRIAL_MERGES: ${at}: MISSING: ${TRIAL_FETCH_STALLED} (${Math.ceil(limitMs / 1000)} s) waiting on git fetch ${remote} refs/pull/${p.number}/head, so no trial merge ran`
+      : `TRIAL_MERGES: ${at}: MISSING: its head is not in this clone after git fetch ${remote} refs/pull/${p.number}/head, so no trial merge ran`;
     const m = git(ctx.repoRoot, ['merge-tree', '--write-tree', '--name-only', '--no-messages', head, p.headRefOid]);
     const [tree, ...files] = m.out.split('\n').filter(Boolean);
     if (m.status === 0) return `TRIAL_MERGES: ${at}: merge-tree clean (tree ${(tree ?? '').slice(0, 12)})`;
@@ -320,18 +339,7 @@ export function trialMergeLines(ctx: QueueContext, pr: string, head: string, cha
   });
 }
 
-/** The newest row of a decision trail (gstack-decision-trail) whose phase is trail-read: its row number, the reader it names and its result, the reader's flags. */
-export function trailReadRow(file: string | undefined): ReadyTail['trailRead'] {
-  if (!file) return { missing: 'ready got no --trail <decisions.tsv>' };
-  let text: string;
-  try { text = fs.readFileSync(file, 'utf8'); } catch (e: any) { return { missing: `cannot read --trail ${file} (${e?.code ?? 'unreadable'})` }; }
-  const rows = text.split('\n').slice(1).filter(Boolean).map(l => l.split('\t'));
-  for (let i = rows.length - 1; i >= 0; i--) if (rows[i]![1]?.trim().toLowerCase() === 'trail-read' && rows[i]![2]?.trim()) return { row: i + 1, reader: rows[i]![2]!.trim(), flags: rows[i]![5]?.trim() ?? '' };
-  return { missing: `${file} has no trail-read row` };
-}
-
-/** READY: one block, identifiers first, about the exact pushed PR head. */
-export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gateExit?: number; gateLog?: string; trail?: string }): StepOutput {
+export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gateExit?: number; gateLog?: string }): StepOutput {
   const run = PREGATE_OUT_REL;
   const unfetched = refreshBase(ctx);
   if (unfetched) return fail(unfetched, [], run);
@@ -340,11 +348,12 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   const head = git(ctx.repoRoot, ['rev-parse', 'HEAD']).out;
   const dirty = git(ctx.repoRoot, ['status', '--porcelain', '--untracked-files=no']).out;
   if (dirty) return fail({ code: 'QUEUE_NOT_READY', message: `uncommitted tracked changes: ${dirty.split('\n').map(l => l.slice(3)).slice(0, 8).join(', ')}` }, [], run);
-  const view = ctx.gh(['pr', 'view', o.pr, '--json', 'headRefOid,url,body,mergeable,headRefName,isCrossRepository']);
-  let info: { headRefOid?: string; url?: string; body?: string; mergeable?: string; headRefName?: string; isCrossRepository?: boolean } = {};
+  const view = ctx.gh(['pr', 'view', o.pr, '--json', 'headRefOid,url,body,mergeable,headRefName,isCrossRepository,baseRefName']);
+  let info: { headRefOid?: string; url?: string; body?: string; mergeable?: string; headRefName?: string; isCrossRepository?: boolean; baseRefName?: string } = {};
   try { info = view.ok ? JSON.parse(view.out) : {}; } catch {}
   if (!info.headRefOid) return fail({ code: 'QUEUE_NOT_READY', message: `cannot read PR #${o.pr}'s head through gh (${(view.err ?? view.out).trim().slice(0, 120)})` }, [], run);
   if (info.headRefOid !== head) return fail({ code: 'QUEUE_NOT_READY', message: `HEAD ${head.slice(0, 12)} is not PR #${o.pr}'s pushed head ${info.headRefOid.slice(0, 12)}` }, [], run);
+  if (info.baseRefName && info.baseRefName !== ctx.base) return fail({ code: 'QUEUE_NOT_READY', message: `#${o.pr} targets ${info.baseRefName}, not ${ctx.base}` }, [], run);
   const atHead = versionAtRef(ctx.repoRoot, head);
   const baseSha = git(ctx.repoRoot, ['rev-parse', `origin/${ctx.base}`]).out;
   const atFork = versionAtRef(ctx.repoRoot, git(ctx.repoRoot, ['merge-base', baseSha, head]).out || baseSha);
@@ -362,7 +371,7 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   if (fs.existsSync(pregateFile)) {
     const read = readPregateFile(pregateFile);
     if (read.file) {
-      const v = verifyPregate(ctx.repoRoot, read.file, treeNow);
+      const v = verifyPregate(ctx.repoRoot, read.file, treeNow, ctx.base);
       pregateOk = v.ok;
       if (v.ok) accepted = read.file;
       useMirror = !v.ok && v.code !== 'PREGATE_LANE_FAILED' && v.code !== 'PREGATE_INCOMPLETE' && v.code !== 'PREGATE_ENVIRONMENT';
@@ -387,6 +396,8 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   const attempt = currentAttempt(ctx.repoRoot, o.pr);
   const changed = git(ctx.repoRoot, ['-c', 'core.quotePath=false', 'diff', '--name-only', `${baseSha}...${head}`]).out.split('\n').filter(Boolean);
   const hint = conflictHint(info.mergeable, ci, info.headRefName, info.isCrossRepository === true, head);
+  const trials = trialMergeLines(ctx, o.pr, head, changed, line => process.stderr.write(`gstack-ship-queue ready: ${line}\n`));
+  const stalled = trials.filter(l => l.includes(TRIAL_FETCH_STALLED)).map(l => /refs\/pull\/\d+\/head/.exec(l)?.[0]);
   const lines = [
     `READY #${o.pr} ${head} STAMP_VERSION=${version}`,
     `pr: ${info.url ?? `#${o.pr}`}`,
@@ -403,7 +414,7 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
     ...(receipt.depthLine ? [receipt.depthLine] : []),
     ...(receipt.targetedLine ? [receipt.targetedLine] : []),
     ...(gates?.lines ?? []),
-    ...readyTailLines(receipt.ok ? { ...receipt.receipt, gate_dispositions: undefined } : undefined, { trialMerges: trialMergeLines(ctx, o.pr, head, changed), trailRead: trailReadRow(o.trail) }),
+    ...readyTailLines(receipt.ok ? { ...receipt.receipt, gate_dispositions: undefined } : undefined, { trialMerges: trials }),
   ];
   const gate = policy.policy.full_e2e ? gateEvidence(ctx, o.pr, head, attempt, o.gateExit, o.gateLog) : null;
   if (gate) lines.push(gate.line);
@@ -412,6 +423,7 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   if (gate && !gate.ok) return fail({ code: 'QUEUE_GATE_MISSING', message: `full_e2e is set and no passing gate is bound to ${head.slice(0, 12)}: ${gate.line}` }, lines, run);
   if (!receipt.ok) return fail({ code: receipt.code, message: receipt.message }, lines, run);
   if (gates?.failure) return fail(gates.failure, lines, run);
+  if (stalled.length) return fail({ code: 'QUEUE_NOT_READY', message: `the trial merges (rule 14) ran out of time waiting on git fetch ${ctx.remote ?? 'origin'} ${stalled.join(' ')}`, fix: `fetch those refs by hand (git fetch ${ctx.remote ?? 'origin'} <ref>), then rerun ready; GSTACK_TRIAL_FETCH_TIMEOUT_MS raises the limit` }, lines, run);
   const plan: ReturnType<typeof readyPlan> = policy.policy.train ? {} : readyPlan({ cwd: ctx.repoRoot, env: process.env, body: info.body ?? '', policyValue: policy.policy.plan_record, changed, fragmentsDir: policy.policy.changelog_fragments?.dir, finishLine: finishPlanLine(ctx.repoRoot, info.headRefName, head) });
   if (plan.line) lines.push(plan.line);
   if (plan.failure) return fail(plan.failure, lines, run);
@@ -419,7 +431,7 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
     const repo = repoIdentity(ctx.repoRoot);
     const now = nowIso();
     const remote = ctx.remote ?? 'origin';
-    const p = persist(ctx.repoRoot, [{ schema: 1, kind: 'ready', repo_key: repo.key, pr: o.pr, head, base_sha: baseSha, ready_at: now, screen: { choice: 'no-screen', policy: null, nonce: null, run: null, merge_sha: null }, updated_at: now, ...(plan.record ? { plan: plan.record } : {}), ...(gates?.noteRows?.length ? { gate_dispositions: gates.noteRows } : {}) }], { remote });
+    const p = persistReadyReceipt(ctx.repoRoot, repo.keys, { schema: 1, kind: 'ready', repo_key: repo.key, pr: o.pr, head, base_sha: baseSha, ready_at: now, screen: { choice: 'no-screen', policy: null, nonce: null, run: null, merge_sha: null }, updated_at: now, ...(plan.record ? { plan: plan.record } : {}), ...(gates?.noteRows?.length ? { gate_dispositions: gates.noteRows } : {}) }, { remote });
     lines.push(`READY_RECEIPT: ${readyPath(repo.key, o.pr, head)} (${p.detail})`);
     if (!p.pushed) return fail({ ...readyNoteUnpushed(o.pr, head, remote, p.detail), fix: `fix the notes push to ${remote} (the READY_RECEIPT line ends with its error), then rerun gstack-ship-queue ready --pr ${o.pr} with the same flags` }, lines, run);
   }

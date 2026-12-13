@@ -65,7 +65,7 @@ describe('original source to native obligations', () => {
       ceo: ['Challenge the strategic foundations', '10x more impactful', 'What alternatives were dismissed', 'competitive or market risks'],
       design: ['information hierarchy', 'interaction states', 'responsive strategy', 'accessibility requirements'],
       dx: ['Time to hello world', 'Errors, agent-ready (what, fix, recovery, code, context, trace, redaction, channel), capped per Pass 3 (CAP4/CAP6)', 'API/CLI design', 'Upgrade path'],
-      eng: ['architectural issues', 'missing edge cases', 'hidden complexity', 'Section 3 (Test Review)'],
+      eng: ['Review architecture, edge cases, complexity', 'concrete security harms', 'Section 3 (Test Review)'],
     };
     for (const phase of phases) {
       const path = `autoplan/sections/${phase}-phase.md.tmpl`;
@@ -92,10 +92,13 @@ describe('original source to native obligations', () => {
   test('autoplan retains all consensus dimensions, ordered phases, user challenges and reruns', () => {
     const path = 'autoplan/SKILL.md.tmpl';
     const output = adaptNativeTemplate(read(path), ctx('autoplan'), path);
+    const gate = read('autoplan/sections/gate-and-completion.md.tmpl');
+    const intakePath = 'autoplan/sections/intake-and-preflight.md.tmpl';
+    const intake = adaptNativeTemplate(read(intakePath), ctx('autoplan'), intakePath);
     const headings = ['## Phase 1: CEO', '## Phase 2: Design', '## Phase 2.5: DX', '## Phase 3: Eng', '## Phase 4: Final'];
     expect(headings.map(h => output.indexOf(h))).toEqual(headings.map(h => output.indexOf(h)).sort((a,b) => a-b));
-    for (const contract of ['The 6 Decision Principles', 'Mechanical', 'Taste', 'User Challenge', 'Never auto-decide User Challenges', 'Decision Audit Trail', '## Decision Audit Trail', '| # | Phase | Decision | Classification | Principle | Rationale | Rejected |', 'max 3 cycles', 're-run Eng, re-present the gate.', 'human gate']) expect(output).toContain(contract);
-    expect(normalize(output).toLowerCase()).toContain('an unavailable required review stays pending');
+    for (const contract of ['The 6 Decision Principles', 'Mechanical', 'Taste', 'User Challenge', 'never auto-decide User Challenges', 'Decision Audit Trail', '## Decision Audit Trail', '| # | Phase | Decision | Classification | Principle | Rationale | Rejected |', 'max 3 cycles', 're-run Eng, re-present the gate.', 'human gate']) expect(output + gate + intake).toContain(contract);
+    expect(normalize(intake).toLowerCase()).toContain('an unavailable required review stays pending');
     for (const phase of ['ceo', 'dx', 'eng']) {
       const path = `autoplan/sections/${phase}-phase.md.tmpl`;
       const source = read(path);
@@ -159,7 +162,7 @@ describe('original source to native obligations', () => {
       for (const clause of ['Native second-opinion modes', 'exactly ONE mode', 'GATE FAIL', 'logical gaps', 'Recommendation:']) expect(review).toContain(clause);
       const nativeReview = review.slice(review.indexOf('## Native second-opinion modes'));
       expect(nativeReview).not.toMatch(/codex exec|claude -p/);
-      const reviewAdversarial = rendered('review', 'sections/adversarial.md');
+      const reviewAdversarial = rendered('review', 'sections/edge-case-audit.md');
       for (const clause of ['DIFF_TOTAL >= 200', 'Required primary native adversarial pass', 'Native contexts do not fill missing outside provider coverage', 'Return all findings and structured-review decisions to Step 5', 'do not start an inner repair loop']) expect(reviewAdversarial).toContain(clause);
 
       const officeHours = rendered('office-hours', 'sections/design-and-handoff.md');
@@ -200,15 +203,7 @@ describe('original source to native obligations', () => {
     expect(output).toContain('### Red Team dispatch (conditional)');
     expect(output).toContain('exact approved diff plus relevant source/test');
     expect(output).not.toMatch(/Agent tool|subagent_type|claude -p|codex exec/);
-    const cso = adaptNativeTemplate(read('cso/SKILL.md.tmpl'), ctx('cso'), 'cso/SKILL.md.tmpl');
-    for (const clause of ['already-authorized independent reviewer', 'Do not request broader tool access', 'exact authorised source/test paths and rubric', 'latest static/runtime evidence gates']) expect(cso).toContain(clause);
-    expect(cso).toContain('For each candidate, use an already-authorized independent reviewer when available.');
-    expect(cso).toContain('Use at most three; await them.');
-    expect(cso).toContain('{{SIDEWAYS_SWEEP:cso}}');
-    expect(cso.toLowerCase()).toContain('wait through the advertised native mechanism');
-    expect(cso).not.toContain('For each candidate finding, launch an independent verification');
-    const changedCsoContract = read('cso/SKILL.md.tmpl').replace('Use at most three; await them.', 'Use at most three workers and await them.');
-    expect(() => adaptNativeTemplate(changedCsoContract, ctx('cso'), 'cso/SKILL.md.tmpl')).toThrow('Codex CSO native reviewer anchor drift');
+
   });
 
   test('native preference instructions separate optional choices from permission decisions', () => {

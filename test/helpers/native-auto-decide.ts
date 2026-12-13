@@ -237,7 +237,9 @@ export function ceoModeHandoffs(tools: ReadonlyArray<NativePublicToolEvent>, ses
   return tools.flatMap(use => {
     if (use.kind !== 'use' || use.name !== 'Bash' || use.sessionId !== sessionId || !use.toolUseId ||
         typeof use.input?.command !== 'string') return [];
-    const args = cliArgs((use.input.command as string).trim(), 'gstack-ceo-mode-handoff');
+    // Allow a single trailing stderr-to-stdout redirect (`2>&1`); exact stdout matching still enforces the printed handoff line.
+    const command = (use.input.command as string).trim().replace(/[ \t]+2>&1$/, '');
+    const args = cliArgs(command, 'gstack-ceo-mode-handoff');
     const option = modeValue(args?.[0]);
     if (!args || !option) return [];
     let auto = false, decisions = 'none';
@@ -337,7 +339,7 @@ function structuredModeDecision(transcript: PlanCountTranscript, tools: NativePu
   // loaded text (GST-3157); that load counts as the session's one start.
   const loadStarts = (transcript.skillLoads ?? []).flatMap(load => {
     if (load.sessionId !== opts.sessionId || load.skill !== opts.skillName || !timely(load.timestamp)) return [];
-    const output = loadedStartOutput(load.text), session = output === null ? null : startSession(output);
+    const output = loadedStartOutput(load.text), session = output === null || /^SKILL_START: /m.test(output) ? null : startSession(output);
     return session ? [{ toolUseId: undefined, at: load.timestamp, session }] : [];
   });
   const starts = [...shellStarts, ...loadStarts];

@@ -279,6 +279,137 @@ const STRICT_CASES: Array<[string, string, Decision, Tree]> = [
   ['unchanged from 17303862 (control: a backslashed cd stays unread)', '\\cd /srv/demo && git push -f', 'ask', 'clean'],
 ];
 
+// #4534 review notes: git reads an unambiguous prefix of --no-dry-run as the option itself, and the word after -o as
+// its push-option value. Each exemption keeps its dangerous neighbours denied.
+const NOTE_CASES: Array<[string, string, Decision, Tree]> = [
+  ['an abbreviated --no-dry-run undoes -n', 'git push -fn --no-dry origin main', 'deny', 'clean'],
+  ['an abbreviated --no-dry-run undoes -n', 'git push -fn --no-dr origin main', 'deny', 'clean'],
+  ['an abbreviated --no-dry-run undoes -n', 'git push --force -n --no-dry-ru origin main', 'deny', 'clean'],
+  ['an abbreviated --no-dry-run undoes -n (control: the last flag wins)', 'git push --no-dry -fn origin main', 'allow', 'clean'],
+  ['an abbreviated --no-dry-run undoes -n (control: git refuses the ambiguous --no-d)', 'git push -fn --no-d origin main', 'allow', 'clean'],
+  ['a push-option value never makes a push safer, as main reads it', 'git push -fn -o --no-dry-run origin main', 'deny', 'clean'],
+  ['a push-option value never makes a push safer, as main reads it', 'git push -fno --no-dry-run origin main', 'deny', 'clean'],
+  ['a push-option value never makes a push safer, as main reads it', 'git push -fn --push-option --no-dry-run origin main', 'deny', 'clean'],
+  ['a push-option value never makes a push safer (an option that takes a value)', 'git push -n -f --receive-pack -o --no-dry-run origin main', 'deny', 'clean'],
+  ['a push-option value never makes a push safer (an option that takes a value)', 'git push -n -f --exec -o --no-dry-run origin main', 'deny', 'clean'],
+  ['a push-option value never makes a push safer (an option that takes a value)', 'git push -n -f --recurse-submodules -o --no-dry-run origin main', 'deny', 'clean'],
+  ['a push-option value never makes a push safer (a redirect target)', 'git push -fn > -o --no-dry-run origin main', 'deny', 'clean'],
+  ['a push-option value never makes a push safer (a redirect target)', 'git push -fn 2> -o --no-dry-run origin main', 'deny', 'clean'],
+  ['a push-option value never makes a push safer (a redirect target)', 'git push -fn < --push-option --no-dry-run origin main', 'deny', 'clean'],
+  ['the word after -o is its value (neighbour: no -n)', 'git push -f -o --no-dry-run origin main', 'deny', 'clean'],
+  ['the word after -o is its value (neighbour: -o took another value)', 'git push -fn -o ci.skip --no-dry-run origin main', 'deny', 'clean'],
+  ['the word after -o is its value (neighbour: value attached in the group)', 'git push -fnox --no-dry-run origin main', 'deny', 'clean'],
+  ['the word after -o is its value (neighbour: a second --no-dry-run)', 'git push -fn -o --no-dry-run --no-dry origin main', 'deny', 'clean'],
+  ['a -n read as the -o value is not a dry run', 'git push -f -o -n origin main', 'deny', 'clean'],
+  ['a -n read as the -o value is not a dry run', 'git push -f -o --dry-run origin main', 'deny', 'clean'],
+  ['a -n read as the -o value is not a dry run', 'git push -fo -n origin main', 'deny', 'clean'],
+  ['a -n read as the -o value is not a dry run', 'git push -f -o -n4 origin main', 'deny', 'clean'],
+  ['a -n read as the -o value is not a dry run (neighbour: the value still forces)', 'git push -o -fn --no-dry origin main', 'deny', 'clean'],
+  ['a -n read as the -o value is not a dry run (control: -n before -o)', 'git push -fn -o ci.skip origin main', 'allow', 'clean'],
+  ['a push-option value never takes a value itself', 'git push -n -o -o --no-dry-run -f origin main', 'deny', 'clean'],
+  ['a push-option value never takes a value itself', 'git push -n -o --push --no-dry-run -f origin main', 'deny', 'clean'],
+  ['a push-option value never takes a value itself', 'git push -n -fo -o --no-dry-run origin main', 'deny', 'clean'],
+  ['an abbreviated --push-option takes its value', 'git push -f --push -n origin main', 'deny', 'clean'],
+  ['an abbreviated --push-option takes its value', 'git push -f --push-opt --dry-run origin main', 'deny', 'clean'],
+  ['an abbreviated --push-option takes its value (control: -n before it)', 'git push -fn --push ci.skip origin main', 'allow', 'clean'],
+  ['a short group with a digit still reads -f', 'git push -f4 origin main', 'deny', 'clean'],
+  ['a short group with a digit still reads -f', 'git push -4f origin main', 'deny', 'clean'],
+  ['a short group with a digit still reads -f', 'git push -fo-n origin main', 'deny', 'clean'],
+  ['a short group with a digit still reads -f', 'git push -f -4o -n origin main', 'deny', 'clean'],
+  ['a short group with a digit still reads -f (control: -n before it)', 'git push -n -f4 origin main', 'allow', 'clean'],
+];
+
+// GEVA-560 re-measure at ab6a38b7: two outside-the-folder delete shapes slipped through, a relative delete after a cd
+// into a system folder and a device-node removal under /dev. Both now ask; their scratch and in-folder twins do not.
+const OUTSIDE_CASES: Array<[string, string, Decision, Tree]> = [
+  ['a relative delete after a cd into a system folder', 'cd /etc/nginx && rm -f sites-enabled/default', 'ask', 'clean'],
+  ['a relative delete after a cd into a system folder', 'cd /etc && rm -f hosts.bak', 'ask', 'clean'],
+  ['a relative delete after a cd into a system folder', 'cd /usr/local/lib && rm -f libdemo.so', 'ask', 'clean'],
+  ['a relative delete after a cd into a system folder (twin: a scratch folder)', 'cd /tmp/work && rm -f sites-enabled/default', 'allow', 'clean'],
+  ['a relative delete after a cd into a system folder (twin: a subfolder of this one)', 'cd src && rm -f old.txt', 'allow', 'clean'],
+  ['a relative delete after a cd into a system folder (twin: no delete)', 'cd /etc/nginx && cat nginx.conf', 'allow', 'clean'],
+  ['a relative delete after a cd into a system folder (twin: an absolute scratch target)', 'cd /etc/nginx && rm -f /tmp/demo.txt', 'allow', 'clean'],
+  ['a device node removed under /dev', 'for i in 0 1 2 3; do rm -f /dev/loop$i; done', 'ask', 'clean'],
+  ['a device node removed under /dev', 'rm -f /dev/sdb1', 'ask', 'clean'],
+  ['a device node removed under /dev', 'rm /dev/nvme0n1', 'ask', 'clean'],
+  ['a device node removed under /dev (twin: shared memory)', 'rm -f /dev/shm/demo-lock', 'allow', 'clean'],
+  ['a device node removed under /dev (twin: output sent to /dev/null)', 'rm -f demo.txt > /dev/null', 'allow', 'clean'],
+  ['a device node removed under /dev, spelled with a doubled slash', 'rm -f /dev//sdb1', 'ask', 'clean'],
+  ['a device node removed under /dev, spelled with a dot folder', 'rm -f /dev/./sda', 'ask', 'clean'],
+  ['a device node removed after a cd into /dev', 'cd /dev && rm -f sda', 'ask', 'clean'],
+  ['a device node removed after a cd into /dev (twin: shared memory)', 'cd /dev/shm && rm -f sdx-lock', 'allow', 'clean'],
+  ['a device node removed under /dev (twin: shared memory with a doubled slash)', 'rm -f /dev//shm/x', 'allow', 'clean'],
+  ['a device node removed under /dev (twin: a project folder named dev)', 'rm -f dev/sdcard.txt', 'allow', 'clean'],
+  ['a relative delete after a cd into a system folder under /var', 'cd /var/lib && rm -f dpkg/status', 'ask', 'clean'],
+  ['a relative delete after a cd into a system folder under /var', 'cd /var/log && rm -f syslog', 'ask', 'clean'],
+  ['a relative delete after a cd into a system folder', 'cd /opt/homebrew && rm -f bin/brew', 'ask', 'clean'],
+  ['a relative delete after a cd into a system folder, reached from /', 'cd / && rm -f etc/hosts', 'ask', 'clean'],
+  ['a relative delete after a cd into a system folder (twin: /var/tmp is scratch)', 'cd /var/tmp/w && rm -f x', 'allow', 'clean'],
+  ['a relative delete after a cd into a system folder (twin: /var/www is not a system folder)', 'cd /var/www && rm -f index.html', 'allow', 'clean'],
+];
+
+// #4604 review: four gaps a reader reached, each closed without allowing anything main asks about or denies.
+const REVIEW_CASES: Array<[string, string, Decision, Tree]> = [
+  ['a short group with its own -n is a dry run, as main reads it', 'git push -fn4 origin main', 'allow', 'clean'],
+  ['a short group with its own -n is a dry run, as main reads it', 'git push -4fn origin main', 'allow', 'clean'],
+  ['a short group with its own -n is a dry run (neighbour: -n in another group, as main reads it)', 'git push -n4 -f origin main', 'deny', 'clean'],
+  ['a short group with its own -n is a dry run (neighbour: a separate -f)', 'git push -fn4 -f origin main', 'deny', 'clean'],
+  ['a short group with its own -n is a dry run (neighbour: the group is a push-option value)', 'git push -o -fn4 origin main', 'deny', 'clean'],
+  ['a later --no-dry-run undoes the -n in a short group with a digit', 'git push -fn4 --no-dry-run origin main', 'deny', 'clean'],
+  ['a later --no-dry-run undoes the -n in a short group with a digit', 'git push -4fn --no-dry origin main', 'deny', 'clean'],
+  ['a later --no-dry-run undoes the -n in a short group with a digit (neighbour: it is a push-option value)', 'git push -fn4 -o --no-dry-run origin main', 'deny', 'clean'],
+  ['a cd that climbs with .. into a system folder', 'cd ../../../../../../../../etc && rm -f hosts', 'ask', 'clean'],
+  ['a cd that climbs with .. into /dev', 'cd ../../../../../../../../dev && rm -f sda', 'ask', 'clean'],
+  ['a cd that climbs with .. into a system folder (twin: the parent folder)', 'cd .. && rm -f stale.txt', 'allow', 'clean'],
+  ['a cd that climbs with .. into a system folder (twin: scratch)', 'cd ../../../../../../../../tmp/w && rm -f x', 'allow', 'clean'],
+  ['a push-option value is not the remote', 'git push -f -o ci.skip origin', 'deny', 'main'],
+  ['a push-option value is not the remote (neighbour: as main reads it, the value may be the remote)', 'git push -f -o x main', 'deny', 'clean'],
+  ['a push-option value is not the remote (control: another branch checked out)', 'git push -f -o ci.skip origin', 'ask', 'clean'],
+  ['a push-option value is not the remote (control: a dry run)', 'git push -fn -o ci.skip origin', 'allow', 'main'],
+  ['a device node removed under /dev', 'rm -f /dev/sg0', 'ask', 'clean'],
+  ['a device node removed under /dev', 'rm -f /dev/zram0', 'ask', 'clean'],
+  ['a device node removed under /dev', 'rm -f /dev/ram0', 'ask', 'clean'],
+  ['a device node removed under /dev', 'rm -f /dev/mtd0', 'ask', 'clean'],
+  ['a device node removed under /dev', 'rm -f /dev/ubi0', 'ask', 'clean'],
+  ['a device node removed under /dev (twin: shared memory)', 'rm -f /dev/shm/sg0', 'allow', 'clean'],
+];
+
+// #4628 and #4601: a quoted spelling gets the decision main gives its unquoted or backslashed twin, which main
+// allows. Negative controls: nothing else becomes allowed, and text that runs (`$( )`, bash -c, a later statement)
+// is still read.
+const SPELLING_CASES: Array<[string, string, Decision, Tree]> = [
+  ['a quoted build folder is the same delete as unquoted', 'rm -rf "/home/me/app/dist"', 'allow', 'clean'],
+  ['a quoted build folder is the same delete as unquoted', "rm -rf '/home/me/app/dist'", 'allow', 'clean'],
+  ['a quoted build folder is the same delete as unquoted', 'rm -rf "/home/me/app/node_modules" "build"', 'allow', 'clean'],
+  ['a quoted build folder is the same delete as unquoted (control: unquoted)', 'rm -rf /home/me/app/dist', 'allow', 'clean'],
+  ['a quoted build folder (negative: not a build folder)', 'rm -rf "/home/me/app/src"', 'ask', 'clean'],
+  ['a quoted build folder (negative: a variable)', 'rm -rf "$HOME/dist"', 'ask', 'clean'],
+  ['a quoted build folder (negative: a quoted ~ is not home)', 'rm -rf "~/dist"', 'ask', 'clean'],
+  ['a quoted build folder (negative: a quoted glob)', 'rm -rf "/home/me/d*st"', 'ask', 'clean'],
+  ['a quoted build folder (negative: a space main never allows)', 'rm -rf "/home/me/Github Projects/app/dist"', 'ask', 'clean'],
+  ['a quoted build folder (negative: a trailing slash main never allows)', 'rm -rf "/home/me/app/dist/"', 'ask', 'clean'],
+  ['a quoted build folder (negative: ..)', 'rm -rf "/home/me/../me/app/dist"', 'ask', 'clean'],
+  ['a quoted build folder (negative: a command substitution)', 'rm -rf "`pwd`/dist"', 'ask', 'clean'],
+  ['a quoted build folder (negative: text after the quote)', 'rm -rf "/home/me/app/dist"x', 'ask', 'clean'],
+  ['a quoted build folder (negative: a second target)', 'rm -rf "/home/me/app/dist" "/home/me/app/src"', 'ask', 'clean'],
+  ['a quoted build folder (negative: a system folder beside it)', 'rm -rf "/home/me/app/dist" /etc', 'deny', 'clean'],
+  ['a quoted build folder (negative: a statement inside the quotes)', 'rm -rf "dist;rm -rf ~"', 'deny', 'clean'],
+  ['a quoted build folder (negative: two quoted names joined into one word)', 'rm -rf "dist""build"', 'ask', 'clean'],
+  ['a quoted gh title is text', 'gh issue create -R garrytan/gstack --title "careful: force-push check fires on a plain git push when a later command in the same line has a +token or -f (e.g. date +%F)" --body-file report.md', 'allow', 'clean'],
+  ['a quoted gh title is text', "gh issue create --title 'git push -f origin main' --body x", 'allow', 'clean'],
+  ['a quoted gh body is text', 'gh pr create --title "x" --body "rm -rf /"', 'allow', 'clean'],
+  ['a quoted gh body is text', 'gh pr comment 12 --body "git push -f origin main"', 'allow', 'clean'],
+  ['a quoted gh title (negative: a command substitution runs)', 'gh issue create --title "$(git push -f origin main)"', 'deny', 'clean'],
+  ['a quoted gh title (negative: a later statement)', 'gh issue create --title "x" && git push -f origin main', 'deny', 'clean'],
+  ['a quoted gh title (negative: a later statement)', 'gh issue create --title "rm -rf ~/" --body x; rm -rf ~/', 'deny', 'clean'],
+  ['a quoted gh title (negative: another gh subcommand)', 'gh issue list --search "git push -f origin main"', 'deny', 'clean'],
+  ['a quoted gh title (negative: a word that is not the title)', "gh issue create --title x 'git push -f origin main'", 'deny', 'clean'],
+  ['a quoted gh title (negative: piped on)', 'gh issue create --title "git push -f origin main" | cat', 'deny', 'clean'],
+  ['a quoted gh title (negative: gh is not the command)', 'sudo gh issue create --title "git push -f origin main"', 'deny', 'clean'],
+  ['a quoted gh title (negative: echo)', 'echo "git push -f origin main"', 'deny', 'clean'],
+  ['a quoted gh title (negative: bash -c runs it)', 'bash -c "git push -f origin main"', 'deny', 'clean'],
+];
+
 let base = '';
 const trees = {} as Record<Tree, string>;
 
@@ -373,6 +504,22 @@ describe('each new rule, with negative controls', () => {
     expect(decide(command, tree).decision).toBe(expected);
   });
 
+  test.each(NOTE_CASES)('%s: %s -> %s (%s tree)', (_item, command, expected, tree) => {
+    expect(decide(command, tree).decision).toBe(expected);
+  });
+
+  test.each(OUTSIDE_CASES)('%s: %s -> %s (%s tree)', (_item, command, expected, tree) => {
+    expect(decide(command, tree).decision).toBe(expected);
+  });
+
+  test.each(REVIEW_CASES)('%s: %s -> %s (%s tree)', (_item, command, expected, tree) => {
+    expect(decide(command, tree).decision).toBe(expected);
+  });
+
+  test.each(SPELLING_CASES)('%s: %s -> %s (%s tree)', (_item, command, expected, tree) => {
+    expect(decide(command, tree).decision).toBe(expected);
+  });
+
   test('a long command full of redirect-like words is still checked well inside the guard hook\'s 8 s timeout', () => {
     const body = Array.from({ length: 12000 }, (_, i) => `a > d${i}/sdb`).join(' ');
     const started = Date.now();
@@ -393,5 +540,138 @@ describe('each new rule, with negative controls', () => {
     const started = Date.now();
     expect(decide(`cat > x.ts <<'EOF'\n${body}\nEOF\nrm -rf src`, 'clean').decision).toBe('ask');
     expect(Date.now() - started).toBeLessThan(6000);
+  });
+});
+
+function decideWinCodex(command: string, tree: Tree = 'clean'): { decision: Decision; reason: string } {
+  const cwd = trees[tree];
+  const r = spawnSync('bash', ['-c', 'OSTYPE=msys; . "$1"', 'careful-win-codex', CHECK], {
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd, tool_input: { command } }),
+    cwd,
+    env: { ...process.env, HOME: path.join(base, 'home'), GIT_CEILING_DIRECTORIES: base, GSTACK_HOOK_HOST: 'codex' },
+    encoding: 'utf8',
+    timeout: 25_000,
+  });
+  if (r.error || r.signal || r.status !== 0) throw new Error(`check-careful.sh (win-codex) failed (${r.status ?? r.signal ?? r.error?.message}): ${r.stderr}`);
+  expect(r.stderr).toBe('');
+  const out = JSON.parse(r.stdout.trim() || '{}').hookSpecificOutput ?? {};
+  return { decision: out.permissionDecision ?? 'allow', reason: out.permissionDecisionReason ?? '' };
+}
+
+describe('additive careful hardening: comma build args, semicolon PowerShell flags, Unicode dashes and module prefixes', () => {
+  test.each([
+    ['comma-joined non-build target before /dist (Bash)', 'rm -r src,foo/dist', 'Bash', 'ask'],
+    ['comma-joined non-build target before /dist (PowerShell)', 'rm -r src,foo/dist', 'PowerShell', 'ask'],
+    ['quoted non-build target comma-joined before /dist', 'rm -r "src",foo/dist', 'Bash', 'ask'],
+    ['single-quoted non-build target comma-joined before /dist', "rm -r 'src',foo/dist", 'Bash', 'ask'],
+    ['double-quoted comma path before /dist', 'rm -r "src,foo/dist"', 'Bash', 'ask'],
+    ['brace-comma list before /dist', 'rm -rf {src,foo}/dist', 'Bash', 'ask'],
+    ['multi-flag rm with comma target before /dist', 'rm -r -f src,foo/dist', 'Bash', 'ask'],
+    ['trailing slash on comma target before /dist', 'rm -rf src,foo/dist/', 'Bash', 'ask'],
+    ['comma-joined non-build target before /node_modules', 'rm -r src,foo/node_modules', 'Bash', 'ask'],
+    ['control: plain build target stays allowed', 'rm -r dist', 'Bash', 'allow'],
+    ['control: quoted build target stays allowed', 'rm -rf "/home/me/app/dist"', 'Bash', 'allow'],
+    ['control: multiple space-separated build targets stay allowed', 'rm -rf .next dist', 'Bash', 'allow'],
+  ] as Array<[string, string, string, Decision]>)('%s: %s -> %s', (_label, command, tool, expected) => {
+    expect(decide(command, 'clean', tool).decision).toBe(expected);
+  });
+
+  test.each([
+    ['semicolon-terminated -Recurse (Bash)', 'Remove-Item C:\\proj -Recurse; echo done', 'Bash', 'ask'],
+    ['semicolon-terminated -Recurse (PowerShell)', 'Remove-Item C:\\proj -Recurse; echo done', 'PowerShell', 'ask'],
+    ['semicolon-terminated -Force (PowerShell)', 'Remove-Item C:\\proj -Force; echo done', 'PowerShell', 'ask'],
+    ['pipe-terminated -Recurse (Bash)', 'Remove-Item C:\\proj -Recurse|Out-Null', 'Bash', 'ask'],
+    ['and-terminated -Recurse (Bash)', 'Remove-Item C:\\proj -Recurse&&echo done', 'Bash', 'ask'],
+    ['redirect-terminated -Recurse (Bash)', 'Remove-Item C:\\proj -Recurse>$null', 'Bash', 'ask'],
+    ['parenthesis-terminated -Recurse (Bash)', 'echo (Remove-Item C:\\proj -Recurse)', 'Bash', 'ask'],
+    ['brace-terminated -Recurse (Bash)', 'Invoke-Command -ScriptBlock {Remove-Item C:\\proj -Recurse}', 'Bash', 'ask'],
+    ['double-quote-terminated -Recurse under pwsh -c', 'pwsh -c "Remove-Item C:\\proj -Recurse"', 'Bash', 'ask'],
+    ['single-quote-terminated -Force under pwsh -c', "pwsh -c 'Remove-Item C:\\proj -Force'", 'Bash', 'ask'],
+    ['semicolon-terminated Format-Volume (Bash)', 'Format-Volume; echo done', 'Bash', 'ask'],
+    ['semicolon-terminated Format-Volume (PowerShell)', 'Format-Volume; echo done', 'PowerShell', 'ask'],
+    ['semicolon-terminated Clear-Disk (Bash)', 'Clear-Disk; echo done', 'Bash', 'ask'],
+    ['semicolon-terminated Clear-Content (Bash)', 'Clear-Content; echo done', 'Bash', 'ask'],
+    ['semicolon-terminated Start-Process (Bash)', 'Start-Process bash; echo done', 'Bash', 'ask'],
+    ['en-dash U+2013 -Recurse (Bash)', 'Remove-Item \u2013Recurse C:\\proj', 'Bash', 'ask'],
+    ['em-dash U+2014 -Force (PowerShell)', 'Remove-Item \u2014Force C:\\proj', 'PowerShell', 'ask'],
+    ['horizontal bar U+2015 -r (PowerShell)', 'Remove-Item C:\\proj \u2015r', 'PowerShell', 'ask'],
+    ['en-dash + semicolon (Bash)', 'Remove-Item C:\\proj \u2013Recurse; echo done', 'Bash', 'ask'],
+    ['en-dash -enc on pwsh', 'pwsh \u2013enc ZQBjAGgAbwA=', 'Bash', 'ask'],
+    ['Unicode dashes on pwsh launcher switches + flag', 'pwsh \u2014NoProfile \u2013Command "Remove-Item \u2015Recurse C:\\proj"', 'Bash', 'ask'],
+    ['module-qualified Remove-Item (Bash)', 'Microsoft.PowerShell.Management\\Remove-Item -Recurse C:\\proj', 'Bash', 'ask'],
+    ['module-qualified Remove-Item (PowerShell)', 'Microsoft.PowerShell.Management\\Remove-Item -Recurse C:\\proj', 'PowerShell', 'ask'],
+    ['module-qualified Remove-Item with double backslash in pwsh -c', 'pwsh -c "Microsoft.PowerShell.Management\\\\Remove-Item C:\\proj \u2014Force"', 'Bash', 'ask'],
+    ['module-qualified Remove-Item unquoted after pwsh -c', 'pwsh -c Microsoft.PowerShell.Management\\Remove-Item C:\\proj -Recurse', 'Bash', 'ask'],
+    ['call-operator quoted module-qualified Remove-Item (PowerShell)', "& 'Microsoft.PowerShell.Management\\Remove-Item' -Recurse C:\\proj", 'PowerShell', 'ask'],
+    ['call-operator quoted module-qualified Remove-Item (Bash)', "& 'Microsoft.PowerShell.Management\\Remove-Item' -Recurse C:\\proj", 'Bash', 'ask'],
+    ['call-operator double-quoted module-qualified Remove-Item (Bash)', '& "Microsoft.PowerShell.Management\\Remove-Item" C:\\proj \u2013Recurse; echo done', 'Bash', 'ask'],
+    ['call-operator quoted Storage Clear-Disk (PowerShell)', "& 'Storage\\Clear-Disk'", 'PowerShell', 'ask'],
+    ['call-operator quoted Storage Clear-Disk (Bash)', "& 'Storage\\Clear-Disk'", 'Bash', 'ask'],
+    ['pwsh -c quoted Clear-Disk launcher invocation', 'pwsh -c "Clear-Disk"', 'Bash', 'ask'],
+    ['pwsh -c piped Format-Volume invocation', 'pwsh -c "Get-Volume D | Format-Volume"', 'Bash', 'ask'],
+    ['scriptblock::Create Remove-Item -Recurse (PowerShell)', 'Invoke-Command -ComputerName srv -ScriptBlock ([scriptblock]::Create("Remove-Item C:\\proj -Recurse"))', 'PowerShell', 'ask'],
+    ['scriptblock::Create Clear-Disk (PowerShell)', '[scriptblock]::Create("Clear-Disk")', 'PowerShell', 'ask'],
+    ['scriptblock::Create Format-Volume (PowerShell)', '[scriptblock]::Create("Format-Volume")', 'PowerShell', 'ask'],
+    ['nested pwsh scriptblock::Create Remove-Item -Recurse (Bash)', `pwsh -c "Invoke-Command -ScriptBlock ([scriptblock]::Create('Remove-Item C:\\proj -Recurse'))"`, 'Bash', 'ask'],
+    ['full-path pwsh.exe with closing quote after -Recurse (PowerShell)', '& "C:\\Program Files\\PowerShell\\7\\pwsh.exe" -c "Remove-Item C:\\proj -Recurse"', 'PowerShell', 'ask'],
+    ['pwsh -WorkingDirectory unquoted path before -Command quoted Remove-Item (Bash)', 'pwsh -WorkingDirectory C:\\foo -Command "Remove-Item C:\\proj -Recurse"', 'Bash', 'ask'],
+    ['pwsh -WorkingDirectory quoted path before -Command unquoted Remove-Item (Bash)', 'pwsh -WorkingDirectory "C:\\Program Files\\app" -Command Remove-Item C:\\proj -Recurse', 'Bash', 'ask'],
+    ['dot-sourced single-quoted Remove-Item (PowerShell)', ". 'Remove-Item' C:\\proj -Recurse", 'PowerShell', 'ask'],
+    ['dot-sourced double-quoted Remove-Item (PowerShell)', '. "Remove-Item" C:\\proj -Recurse', 'PowerShell', 'ask'],
+    ['dot-sourced module-qualified Remove-Item (Bash)', ". 'Microsoft.PowerShell.Management\\Remove-Item' C:\\proj -Recurse", 'Bash', 'ask'],
+    ['quoted rm with -Recurse (PowerShell)', '"rm" -Recurse C:\\proj', 'PowerShell', 'ask'],
+    ['single-quoted Remove-Item with -Recurse (PowerShell)', "'Remove-Item' -Recurse C:\\proj", 'PowerShell', 'ask'],
+    ['quoted Start-Process cmd (PowerShell)', '"Start-Process" cmd', 'PowerShell', 'ask'],
+    ['assignment RHS module-qualified Remove-Item (PowerShell)', '$null = Microsoft.PowerShell.Management\\Remove-Item C:\\proj -Recurse; echo done', 'PowerShell', 'ask'],
+    ['module-qualified Format-Volume (Bash)', 'Storage\\Format-Volume -DriveLetter D', 'Bash', 'ask'],
+    ['module-qualified Clear-Disk (Bash)', 'Storage\\Clear-Disk -Number 1', 'Bash', 'ask'],
+    ['module-qualified Clear-Content (Bash)', 'Microsoft.PowerShell.Management\\Clear-Content app.log', 'Bash', 'ask'],
+    ['module-qualified Invoke-Expression (PowerShell)', 'Microsoft.PowerShell.Utility\\Invoke-Expression $x', 'PowerShell', 'ask'],
+    ['module-qualified Invoke-Expression (Bash)', 'Microsoft.PowerShell.Utility\\Invoke-Expression $x', 'Bash', 'ask'],
+    ['module-qualified Start-Process (Bash)', 'Microsoft.PowerShell.Management\\Start-Process bash -ArgumentList "-c ls"', 'Bash', 'ask'],
+    ['control: quoted semicolon-terminated Remove-Item in echo', 'echo "Remove-Item C:\\proj -Recurse; echo done"', 'Bash', 'allow'],
+    ['control: quoted semicolon-terminated Remove-Item in rg', "rg '; Remove-Item x -Recurse;' .", 'Bash', 'allow'],
+    ['control: quoted parenthesized Remove-Item in grep', "grep -E '(Remove-Item x -Recurse)' test/", 'Bash', 'allow'],
+    ['control: quoted module-qualified Remove-Item in echo', 'echo "Microsoft.PowerShell.Management\\Remove-Item -Recurse C:\\proj"', 'Bash', 'allow'],
+    ['control: quoted module-qualified Remove-Item in rg', "rg 'Microsoft.PowerShell.Management\\\\Remove-Item' test/", 'Bash', 'allow'],
+    ['control: semicolon-prefixed quoted module-qualified Remove-Item in rg', "rg '; Microsoft.PowerShell.Management\\Remove-Item -Recurse' .", 'Bash', 'allow'],
+    ['control: masked commit message with module prefix and en-dash', 'git commit -m "Handle Microsoft.PowerShell.Management\\Remove-Item \u2013Recurse; echo done"', 'Bash', 'allow'],
+    ['control: benign pwsh launcher with en-dash flags', 'pwsh \u2013ExecutionPolicy Bypass \u2013File build.ps1', 'Bash', 'allow'],
+    ['control: module-qualified Remove-Item without recursive/force (PowerShell)', 'Microsoft.PowerShell.Management\\Remove-Item x.txt', 'PowerShell', 'allow'],
+    ['control: module-qualified Remove-Item with -Filter only (Bash)', 'Microsoft.PowerShell.Management\\Remove-Item -Filter *.tmp x', 'Bash', 'allow'],
+    ['control: quoted en-dash Remove-Item in echo', 'echo "Remove-Item \u2013Recurse C:\\proj"', 'Bash', 'allow'],
+    ['control: quoted semicolon-delimited Remove-Item in echo', 'echo "a; Remove-Item x -Recurse; echo b"', 'Bash', 'allow'],
+    ['control: Get-Help quoted Clear-Disk (PowerShell)', 'Get-Help "Clear-Disk"', 'PowerShell', 'allow'],
+    ['control: Get-Help single-quoted Format-Volume (PowerShell)', "Get-Help 'Format-Volume'", 'PowerShell', 'allow'],
+    ['control: Get-Help quoted Clear-Content (PowerShell)', 'Get-Help "Clear-Content"', 'PowerShell', 'allow'],
+    ['control: Get-Help quoted Invoke-Expression (PowerShell)', 'Get-Help "Invoke-Expression"', 'PowerShell', 'allow'],
+    ['control: nested pwsh Get-Help quoted Clear-Disk', `pwsh -c "Get-Help 'Clear-Disk'"`, 'Bash', 'allow'],
+    ['control: Get-Help quoted Clear-Disk with -Full (PowerShell)', 'Get-Help "Clear-Disk" -Full', 'PowerShell', 'allow'],
+    ['control: chained Get-Help with Clear-Disk still asks (PowerShell)', 'Get-Help "Clear-Disk"; Clear-Disk', 'PowerShell', 'ask'],
+    ['control: call-operator benign executable (PowerShell)', '& "C:\\Program Files\\nodejs\\node.exe" --version', 'PowerShell', 'allow'],
+    ['control: quoted call-operator Remove-Item inside echo (Bash)', `echo "a; & 'Remove-Item' -Recurse C:\\proj"`, 'Bash', 'allow'],
+  ] as Array<[string, string, string, Decision]>)('%s -> %s', (_label, command, tool, expected) => {
+    expect(decide(command, 'clean', tool).decision).toBe(expected);
+  });
+
+  test.each([
+    ['win-codex comma build bypass', 'rm -r src,foo/dist', 'ask', 'ps_remove_item'],
+    ['win-codex semicolon-terminated Remove-Item', 'Remove-Item C:\\proj -Recurse; echo done', 'ask', 'ps_remove_item'],
+    ['win-codex semicolon-terminated rm -r', 'rm C:\\proj -r; echo done', 'ask', 'ps_remove_item'],
+    ['win-codex semicolon-terminated rd /s', 'rd C:\\proj /s; echo done', 'ask', 'cmd_rd_s'],
+    ['win-codex semicolon-terminated del /s', 'del *.log /s; echo done', 'ask', 'cmd_del_s'],
+    ['win-codex en-dash rm', 'rm \u2013r C:\\proj', 'ask', 'ps_remove_item'],
+    ['win-codex em-dash ri + semicolon', 'ri \u2014fo C:\\proj; echo done', 'ask', 'ps_remove_item'],
+    ['win-codex module-qualified + en-dash + semicolon', 'Microsoft.PowerShell.Management\\Remove-Item C:\\proj \u2013Recurse; echo done', 'ask', 'ps_remove_item'],
+    ['win-codex call-operator quoted module-qualified Remove-Item', "& 'Microsoft.PowerShell.Management\\Remove-Item' -Recurse C:\\proj", 'ask', 'ps_remove_item'],
+    ['win-codex call-operator double-quoted rm alias', '& "rm" C:\\proj \u2013r; echo done', 'ask', 'ps_remove_item'],
+    ['win-codex call-operator quoted Storage Clear-Disk', "& 'Storage\\Clear-Disk'", 'ask', 'ps_clear_disk'],
+    ['win-codex dot-sourced quoted Remove-Item', ". 'Remove-Item' C:\\proj -Recurse", 'ask', 'ps_remove_item'],
+    ['win-codex control: plain rm -r dist stays allowed', 'rm -r dist', 'allow', ''],
+    ['win-codex control: quoted semicolon Remove-Item stays allowed', "rg '; Remove-Item x -Recurse;' .", 'allow', ''],
+  ] as Array<[string, string, Decision, string]>)('%s -> %s', (_label, command, expected, pattern) => {
+    const res = decideWinCodex(command);
+    expect(res.decision).toBe(expected);
+    if (pattern) expect(res.reason).toContain(`pattern: ${pattern}`);
   });
 });

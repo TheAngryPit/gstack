@@ -3,11 +3,11 @@ name: setup-gbrain
 preamble-tier: 2
 version: 1.0.0
 description: |
-  Set up gbrain for this coding agent: install the CLI, initialize a
-  local PGLite or Supabase brain, register MCP, capture per-remote trust
-  policy. One command from zero to "gbrain is running, and this agent
-  can call it." Use when: "setup gbrain", "connect gbrain", "start
-  gbrain", "install gbrain", "configure gbrain for this machine". (gstack)
+  Set up gbrain: install the CLI, initialize a PGLite or Supabase brain, register
+  MCP and trust. Captures per-remote trust policy in one command from zero to
+  "gbrain is running, and this agent can call it." Use when: "setup gbrain",
+  "connect gbrain", "start gbrain", "install gbrain", "configure gbrain for this
+  machine". (gstack)
 triggers:
   - setup gbrain
   - install gbrain
@@ -241,8 +241,12 @@ current_tier=$(~/.claude/skills/gstack/bin/gstack-gbrain-repo-policy get)
 ```
 
 Branches:
-- `read-write` → import this repo: `gbrain import "$(pwd)" --no-embed` then
-  `gbrain embed --stale &` in the background.
+- `read-write` → register and sync this repo's federated code source:
+  `bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-gbrain-sync.ts --code-only`
+  (never bare `gbrain import "$(pwd)" --no-embed` into `default`, which
+  causes an `overlapping_path` collision when `/sync-gbrain` registers
+  `gstack-code-<repo>-<hash>`). Step 9 starts any remaining backfill (`--repo` ends here, so it runs
+  `gbrain embed --stale --yes &` now).
 - `read-only` → skip import entirely (this tier is enforced by the future
   auto-import hook + by gbrain resolver injection, not here).
 - `deny` → do nothing.
@@ -257,7 +261,7 @@ Branches:
   ```bash
   ~/.claude/skills/gstack/bin/gstack-gbrain-repo-policy set "$REMOTE" "$TIER"
   ```
-  Then import iff `read-write`.
+  Then sync iff `read-write`.
 
 If outside a git repo OR no origin remote: skip this step with a note.
 
@@ -346,10 +350,10 @@ For Paths 1, 2a, 2b, 3, run the ingest gate:
 
 ---
 
-## Step 8: Persist `## GBrain Configuration` in CLAUDE.md
+## Step 8: Persist `## GBrain Configuration` in CLAUDE.md and AGENTS.md
 
-CLAUDE.md is the audit trail: after a successful setup, persist the
-configuration block. The exact block formats (remote-http vs local-stdio) live
+CLAUDE.md is the audit trail, and AGENTS.md is the one Codex reads: after a
+successful setup, persist the configuration block. The exact block formats (remote-http vs local-stdio) live
 in the claude-md-persist section. The search-guidance block is written only by
 `/sync-gbrain` (Step 10 offers it).
 
@@ -399,6 +403,10 @@ rm "$SMOKE_PAGE"
 Confirms the round trip. The page goes in from a temp file, not a pipe: on
 Windows, gbrain failed to read a piped page. On failure, surface
 `gbrain doctor --json` output and STOP with a NEEDS_CONTEXT escalation.
+
+If Step 6 synced this repo, now start `gbrain embed --stale --yes &`
+(`read-write` is the consent; without `--yes` gbrain 0.60+ embeds nothing). Only now: on PGLite it holds the one write lock until done,
+so other gbrain calls fail after 30 s (Step 10's `engine-locked`).
 
 ---
 
@@ -503,9 +511,10 @@ gbrain status: GREEN  (mode: remote-http)
   Transcripts ..... OK   {recent|all}: route to artifacts repo → remote brain | INFO {off|not set}: skipped
   Code search ..... {OK local-pglite (~/.gbrain/pglite) | N/A declined at Step 4d}
   CLAUDE.md ....... OK
+  AGENTS.md ....... OK | N/A
   Smoke test ...... INFO printed for post-restart manual verification
 
-Restart Claude Code to pick up the `mcp__gbrain__*` tools.
+Restart Claude Code and Codex to pick up the gbrain tools.
 Re-run `/setup-gbrain` any time the bearer rotates or the URL moves.
 ```
 
@@ -527,12 +536,13 @@ gbrain status: GREEN  (mode: local-stdio)
   CLI ............. OK   <gbrain version>
   Engine .......... OK   <pglite|supabase> at <path>
   doctor .......... OK
-  MCP ............. OK   registered (user scope)
+  MCP ............. OK   registered (user scope): <Claude Code, Codex>
   Repo policy ..... OK   <read-write|read-only|deny>
   Code import ..... OK   <last_imported_head>
   Artifacts sync .. OK   <artifacts_sync_mode> to <remote>
   Transcripts ..... OK   <recent|all>: <N> sessions, last ingest <when> | INFO <off|not set>: skipped
   CLAUDE.md ....... OK
+  AGENTS.md ....... OK | N/A
   Smoke test ...... OK   put → search round-trip
 
 Run `/setup-gbrain` again any time gbrain feels off; it's safe and idempotent.
@@ -550,12 +560,13 @@ clone.
 
 ### Next: `/sync-gbrain`
 
-This skill does not write the `## GBrain Search Guidance` block in CLAUDE.md;
+This skill does not write the `## GBrain Search Guidance` block in CLAUDE.md or AGENTS.md;
 `/sync-gbrain` writes it once this repo's code index answers a read. Unless
 the verdict is RED, AskUserQuestion: "Run `/sync-gbrain` now to index this
 repo and add the search guidance to CLAUDE.md?" A) Run it now (read and
 follow the sync-gbrain skill) B) Later. If B, or with `SESSION_KIND: spawned`
-or `headless`, end by naming `/sync-gbrain` as the next step.
+or `headless`, end by naming `/sync-gbrain` as the next step. On PGLite, while
+`pgrep -f 'gbrain embed'` finds the backfill, recommend B, or wait for it to end.
 
 ---
 
@@ -563,28 +574,29 @@ or `headless`, end by naming `/sync-gbrain` as the next step.
 
 Re-collect a PAT (show the Path 2a PAT scope disclosure — it lives in the
 brain-init section; read that section if it isn't already loaded), then
-collect it with the secret-read helper and list the user's Supabase projects.
-The PAT is read from the user's paste into the environment; never type it into
-a command:
+collect it with the secret-read helper and list orphan Supabase projects.
+Never type the PAT into a command; the helper reads it from the environment:
 
 ```bash
-# We don't rely on a stored PAT.
+# We don't rely on a stored PAT. Clear SUPABASE_API_BASE so an ambient test
+# endpoint cannot receive the newly entered production PAT.
 . ~/.claude/skills/gstack/bin/gstack-gbrain-lib.sh
 read_secret_to_env SUPABASE_ACCESS_TOKEN "Paste PAT: " || exit 1
-projects=$(curl -s -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
-  https://api.supabase.com/v1/projects)
+orphans=$(SUPABASE_API_BASE= ~/.claude/skills/gstack/bin/gstack-gbrain-supabase-provision list-orphans --json)
 ```
 
-Parse the response, identify any project named starting with `gbrain` whose
-`ref` doesn't match the user's active `~/.gbrain/config.json` pooler URL.
+`list-orphans` returns `{ "active_ref", "orphans": [...] }` (projects named
+starting with `gbrain`, excluding `active_ref` when resolved from
+`GBRAIN_HOME`/`~/.gbrain/config.json`). If `active_ref` is `null`, the
+active brain could not be identified — treat every listed project as
+potentially active and require a second explicit confirmation before deletion.
 For each orphan, AskUserQuestion per project: "Delete orphan project
 `<ref>` (`<name>`, created `<created_at>`)?" — NEVER batch; per-project
 confirm is a one-way door.
 
 On confirmed delete:
 ```bash
-curl -s -X DELETE -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
-  https://api.supabase.com/v1/projects/$REF
+SUPABASE_API_BASE= ~/.claude/skills/gstack/bin/gstack-gbrain-supabase-provision delete-project "$REF" --json
 ```
 
 Never delete the active brain without a second explicit confirmation.
@@ -645,5 +657,5 @@ invocation.
   ```
 
   Release it (`rm -r`, not rmdir) on normal exit AND in the SIGINT trap.
-- **CLAUDE.md is the audit trail.** Always update it in Step 8 after a
-  successful setup.
+- **CLAUDE.md is the audit trail** (and AGENTS.md for Codex). Always update
+  them in Step 8 after a successful setup.

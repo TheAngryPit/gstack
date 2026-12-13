@@ -34,8 +34,10 @@ function settingsHook(args: string[], env: Record<string, string> = {}) {
 const runtime = () => path.join(dir, 'skills', 'gstack');
 const ROUTE_CMD = (root = runtime()) => path.join(root, 'hosts', 'codex', 'hooks', 'codex-skill-route-hook');
 const GUARD_CMD = (root = runtime()) => path.join(root, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook');
+const FREEZE_CMD = (root = runtime()) => path.join(root, 'hosts', 'codex', 'hooks', 'codex-freeze-hook');
 const ensureRoute = (root?: string) => settingsHook(['ensure-event', '--event', 'UserPromptSubmit', '--command', ROUTE_CMD(root), '--source', 'gstack-skill-route', '--timeout', '5']);
 const ensureGuard = (root?: string) => settingsHook(['ensure-event', '--event', 'PreToolUse', '--command', GUARD_CMD(root), '--source', 'gstack-destructive-guard', '--matcher', 'Bash', '--timeout', '10']);
+const ensureFreeze = (root?: string) => settingsHook(['ensure-event', '--event', 'PreToolUse', '--command', FREEZE_CMD(root), '--source', 'gstack-freeze', '--matcher', 'apply_patch', '--timeout', '10']);
 
 const USER_FILE = {
   description: 'my hooks',
@@ -68,12 +70,14 @@ describe('gstack-settings-hook: Codex hooks.json format', () => {
     writeUser();
     expect(ensureRoute().out).toContain('OK: UserPromptSubmit hook registered (source: gstack-skill-route)');
     expect(ensureGuard().out).toContain('OK: PreToolUse hook registered (source: gstack-destructive-guard)');
+    expect(ensureFreeze().out).toContain('OK: PreToolUse hook registered (source: gstack-freeze)');
     const doc = read();
     expect(doc.description).toBe('my hooks');
     expect(doc.hooks.Stop).toEqual(USER_FILE.hooks.Stop);
     expect(doc.hooks.PreToolUse[0]).toEqual(USER_FILE.hooks.PreToolUse[0]);
     expect(doc.hooks.UserPromptSubmit[0]).toEqual(USER_FILE.hooks.UserPromptSubmit[0]);
     expect(doc.hooks.PreToolUse[1]).toEqual({ matcher: 'Bash', hooks: [{ type: 'command', command: GUARD_CMD(), timeout: 10 }] });
+    expect(doc.hooks.PreToolUse[2]).toEqual({ matcher: 'apply_patch', hooks: [{ type: 'command', command: FREEZE_CMD(), timeout: 10 }] });
     expect(doc.hooks.UserPromptSubmit[1]).toEqual({ hooks: [{ type: 'command', command: ROUTE_CMD(), timeout: 5 }] });
     expect(JSON.stringify(doc)).not.toContain('_gstack_source');
     codexKeysOnly(doc);
@@ -256,6 +260,85 @@ describe('gstack-settings-hook: Codex hooks.json format', () => {
       },
     }, null, 2) + '\n');
   });
+
+  test('--command-windows upgrades Codex entries in place without moving user hooks, stays idempotent, and rejects misuse', () => {
+    const userAfter = { hooks: [{ type: 'command', command: '/usr/local/bin/my-after-hook', timeout: 5 }] };
+    const bareRoute = { hooks: [{ type: 'command', command: ROUTE_CMD(), timeout: 5 }] };
+    writeUser({ hooks: { UserPromptSubmit: [bareRoute, userAfter] } });
+
+    const winCmd = "& 'C:/Program Files/Git/bin/bash.exe' --noprofile --norc -- 'C:/Users/Jane Doe/.codex/skills/gstack/hosts/codex/hooks/codex-skill-route-hook'";
+    const upgraded = settingsHook([
+      'ensure-event', '--event', 'UserPromptSubmit', '--command', ROUTE_CMD(),
+      '--source', 'gstack-skill-route', '--timeout', '5', '--command-windows', winCmd,
+    ]);
+    expect(upgraded.code, upgraded.out).toBe(0);
+    expect(upgraded.out).toContain('re-pointed');
+    const doc = read();
+    expect(doc.hooks.UserPromptSubmit).toEqual([
+      { hooks: [{ type: 'command', command: ROUTE_CMD(), commandWindows: winCmd, timeout: 5 }] },
+      userAfter,
+    ]);
+    codexKeysOnly(doc);
+
+    // Re-run with identical commandWindows is a silent no-op (no new backup).
+    const beforeBytes = fs.readFileSync(hooksFile(), 'utf8');
+    const baksBefore = backups().length;
+    const again = settingsHook([
+      'ensure-event', '--event', 'UserPromptSubmit', '--command', ROUTE_CMD(),
+      '--source', 'gstack-skill-route', '--timeout', '5', '--command-windows', winCmd,
+    ]);
+    expect(again.code, again.out).toBe(0);
+    expect(again.out).toContain('unchanged');
+    expect(fs.readFileSync(hooksFile(), 'utf8')).toBe(beforeBytes);
+    expect(backups().length).toBe(baksBefore);
+
+    // Missing value, control characters, and non-Codex format are refused without mutating.
+    expect(settingsHook(['ensure-event', '--event', 'UserPromptSubmit', '--command', ROUTE_CMD(), '--source', 'gstack-skill-route', '--command-windows']).code).toBe(1);
+    const badCtrl = settingsHook([
+      'ensure-event', '--event', 'UserPromptSubmit', '--command', ROUTE_CMD(),
+      '--source', 'gstack-skill-route', '--timeout', '5', '--command-windows', winCmd + '\necho injected',
+    ]);
+    expect(badCtrl.code).toBe(4);
+    expect(fs.readFileSync(hooksFile(), 'utf8')).toBe(beforeBytes);
+
+    const claudeSettings = path.join(dir, 'claude-settings.json');
+    const claudeRefuse = settingsHook(
+      ['ensure-event', '--event', 'UserPromptSubmit', '--command', ROUTE_CMD(), '--source', 'gstack-skill-route', '--command-windows', winCmd],
+      { GSTACK_HOOKS_FORMAT: '', GSTACK_SETTINGS_FILE: claudeSettings },
+    );
+    expect(claudeRefuse.code).toBe(1);
+    expect(claudeRefuse.out).toContain('GSTACK_HOOKS_FORMAT=codex');
+    expect(fs.existsSync(claudeSettings)).toBe(false);
+
+    // prune-stale --repoint refuses to drop commandWindows on a LIVE Codex hook (leaves working registration untouched).
+    const liveRoot = path.join(dir, 'live-root');
+    const liveHook = ROUTE_CMD(liveRoot);
+    fs.mkdirSync(path.dirname(liveHook), { recursive: true });
+    fs.writeFileSync(liveHook, '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+    const nextRoot = path.join(dir, 'next-root');
+    const nextHook = ROUTE_CMD(nextRoot);
+    fs.mkdirSync(path.dirname(nextHook), { recursive: true });
+    fs.writeFileSync(nextHook, '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+
+    const seedLive = settingsHook([
+      'ensure-event', '--event', 'UserPromptSubmit', '--command', liveHook,
+      '--source', 'gstack-skill-route', '--timeout', '5', '--command-windows', winCmd,
+    ]);
+    expect(seedLive.code, seedLive.out).toBe(0);
+    const liveBytes = fs.readFileSync(hooksFile(), 'utf8');
+    const refuseLive = settingsHook(['prune-stale', '--repoint', nextRoot]);
+    expect(refuseLive.code, refuseLive.out).toBe(3);
+    expect(refuseLive.out).toContain('cannot repoint live Codex hook carrying commandWindows');
+    expect(fs.readFileSync(hooksFile(), 'utf8')).toBe(liveBytes);
+
+    // Once the old root is gone (dead hook), prune-stale --repoint moves command to nextRoot and clears stale commandWindows.
+    fs.rmSync(liveRoot, { recursive: true, force: true });
+    const repointDead = settingsHook(['prune-stale', '--repoint', nextRoot]);
+    expect(repointDead.code, repointDead.out).toBe(0);
+    const afterRepoint = read();
+    expect(afterRepoint.hooks.UserPromptSubmit[0].hooks[0].command).toBe(nextHook);
+    expect(afterRepoint.hooks.UserPromptSubmit[0].hooks[0].commandWindows).toBeUndefined();
+  });
 });
 
 describe('gstack-settings-hook: hardening after #4512 and #4522 (GST-3197)', () => {
@@ -345,6 +428,16 @@ describe('gstack-settings-hook: hardening after #4512 and #4522 (GST-3197)', () 
       declare(matcher);
       expect({ matcher, code: ensureGuard().code }).toEqual({ matcher, code: 0 });
     }
+    for (const matcher of ['apply_patch', 'Edit', 'Write', 'Edit|Write', '^Edit$', '(?i)^write$']) {
+      fs.writeFileSync(cfg, '[[hooks.PreToolUse]]\nmatcher = ' + JSON.stringify(matcher) + '\n[[hooks.PreToolUse.hooks]]\ntype = "command"\ncommand = "' + FREEZE_CMD() + '"\n');
+      const clash = ensureFreeze();
+      expect({ matcher, code: clash.code }).toEqual({ matcher, code: 3 });
+      expect(clash.out).toContain('already declares gstack hook gstack-freeze under [hooks.PreToolUse], and Codex would run it twice');
+    }
+    for (const matcher of ['Bash', 'PowerShell', '^Bash$']) {
+      fs.writeFileSync(cfg, '[[hooks.PreToolUse]]\nmatcher = ' + JSON.stringify(matcher) + '\n[[hooks.PreToolUse.hooks]]\ntype = "command"\ncommand = "' + FREEZE_CMD() + '"\n');
+      expect({ matcher, code: ensureFreeze().code }).toEqual({ matcher, code: 0 });
+    }
   });
 
   test('trust-status keys on the hooks.json in the canonical CODEX_HOME, the way Codex does, even when hooks.json itself is a link', () => {
@@ -421,19 +514,23 @@ describe('skill routing on Codex', () => {
     expect(hintLine(route('gstack-review', 'review my changes'), '', route('gstack-qa', 'test the site'), 'codex')).toContain('fits the gstack-review or gstack-qa skill. Read and follow the one that fits better before you start (gstack-review if both fit)');
   });
 
-  test('the Codex shim answers a Codex payload with the Codex line, and prints nothing with skill_routing off', () => {
+  test('the Codex shim is off by default, answers a Codex payload when skill_routing is on, and prints nothing with skill_routing off', () => {
     const skills = codexSkills();
     const run = (env: Record<string, string> = {}) => spawnSync('bash', [path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-skill-route-hook')], {
       input: JSON.stringify(PAYLOADS.UserPromptSubmit),
       env: { PATH: process.env.PATH ?? '', HOME: dir, GSTACK_STATE_ROOT: path.join(dir, 'state'), GSTACK_INSTALLED_SKILLS_DIR: skills, ...env },
       encoding: 'utf8', timeout: 30_000,
     });
-    const r = run();
+    expect(run().stdout).toBe('');
+    const r = run({ GSTACK_SKILL_ROUTING: 'on' });
     expect(r.status).toBe(0);
     const out = JSON.parse(r.stdout).hookSpecificOutput;
     expect(out.hookEventName).toBe('UserPromptSubmit');
     expect(out.additionalContext).toContain('this request fits the review skill. Read and follow the review skill');
     expect(fs.readFileSync(path.join(dir, 'state', 'hooks', 'skill-route.log'), 'utf8')).toMatch(/event=routed skill=review .*host=codex/);
+    fs.mkdirSync(path.join(dir, 'state'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'state', 'config.yaml'), 'skill_routing: on\n');
+    expect(JSON.parse(run().stdout).hookSpecificOutput.additionalContext).toContain('this request fits the review skill.');
     expect(run({ GSTACK_SKILL_ROUTING: 'off' }).stdout).toBe('');
   });
 });

@@ -27,6 +27,11 @@ export function adaptNativeTemplate(text: string, ctx: TemplateContext, source: 
   if (ctx.skillName === 'eval-plan') {
     text = text.replace('say `claude -p` on a seat', 'for example an explicitly authorized subscription transport');
   }
+  if (ctx.skillName === 'office-hours' && source.endsWith('/SKILL.md.tmpl')) {
+    const start = text.indexOf('\n', text.indexOf('\n# ') + 1);
+    if (start < 0) throw new Error('Office-hours root heading not found');
+    text = text.slice(0,start) + '\n\nThis skill produces design docs or decision memos, not code.' + text.slice(start);
+  }
   if (ctx.skillName === 'office-hours') {
     text = text.replace('second opinion (Codex or Claude subagent)', 'second opinion (native reviewer)')
       .replace('against cross-model challenge (kept original premise when Codex disagreed', 'against independent-context challenge (kept original premise when the reviewer disagreed');
@@ -53,22 +58,19 @@ export function adaptNativeTemplate(text: string, ctx: TemplateContext, source: 
     text = text.replace('# Pre-Landing PR Review', '{{NATIVE_OPINION_MODES}}\n\n# Pre-Landing PR Review');
   }
   if (ctx.skillName === 'autoplan') return adaptAutoplan(text, ctx, source);
-  if (ctx.skillName === 'cso' && source.endsWith('/SKILL.md.tmpl')) {
-    const latestReviewerContract = 'For each candidate, use an already-authorized independent reviewer when available. Give it the relevant locations, invariant, and rubric without the producer\'s conclusion; have it inspect callers, middleware, configuration, validation, legitimate behavior, and mitigations. Use at most three; await them. Do not request broader tool access solely to obtain an independent reviewer. Otherwise perform a separate skeptical pass labeled **sequential challenge; independent agent unavailable**. Record dissent and assumptions. Agreement and scanner warnings do not prove runtime behavior.';
-    const sweepMarker = '{{SIDEWAYS_SWEEP:cso}}';
-    const markerIndex = text.indexOf(sweepMarker);
-    if (!text.includes(latestReviewerContract) || markerIndex < 0 || markerIndex !== text.lastIndexOf(sweepMarker)) {
-      throw new Error('Codex CSO native reviewer anchor drift');
-    }
-    return text.replace(sweepMarker, `${nativeWorker}
+  if (ctx.skillName === 'captain' && source.endsWith('/SKILL.md.tmpl')) {
+    text = replaceBlock(text, '## Running without Capy (local worktrees)', '## Where the protocols differ',
+      `## Running on Codex (local worktrees)
 
-Use one fresh native reviewer per bounded finding packet when the advertised API and
-task authority allow it. Provide the exact authorised source/test paths and rubric;
-collect actual final results before report. Failed, unavailable or timed-out review is
-unverified, not clean. Preserve the latest static/runtime evidence gates and never let
-reviewer agreement upgrade self-reported execution or test assurance.
+Only delegate when the task authorizes a worker. Use an owned worktree for
+each writer and give it the exact branch, paths and allowed operations.
+Use the active Codex session's advertised native transport. Run no external
+model process or spend without separate authorization.
 
-${sweepMarker}`);
+${nativeWorker}
+
+The controller owns merging and release gates. Preserve each lane's deadline,
+owner and recovery state. A worker or queue receipt grants no merge authority.`);
   }
   if (ctx.skillName === 'ship' && /\/(?:test-coverage|plan-completion|greptile)\.md\.tmpl$/.test(source)) {
     if (source.endsWith('/test-coverage.md.tmpl')) {
@@ -79,6 +81,7 @@ For Steps 7, 8 and 10, use the fresh-context API advertised by this Codex
 session. Preserve the main model; when the API is \`collaboration.spawn_agent\`,
 use \`fork_turns: "none"\` and omit model/effort overrides unless selected by
 authorised routing. Wait for actual terminal completion before using a result.
+Wait for its LAST-line JSON before applying the coverage gate.
 Do not invoke the target recursively as a skill. Inline execution is allowed
 only under the section's documented fallback after the failed worker is confirmed
 stopped.

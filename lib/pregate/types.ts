@@ -54,7 +54,7 @@ export interface PregateContext {
   platform: NodeJS.Platform;
   allowRepoCommands: boolean;
   timeoutMs: number;
-  /** Where timeoutMs came from: `--timeout`, `timeout_s from <policy>`, or the 600 s default. */
+  /** Where timeoutMs came from: `--timeout`, `--step-timeout`, `timeout_s from <policy>`, `step_timeout_s from <policy>`, or the 600 s default. */
   timeoutSource?: string;
   /** No output and no CPU activity for this long kills a test-tier process group (`--stall-timeout`, `stall_timeout_s`); 0 disables. */
   stallTimeoutMs: number;
@@ -64,8 +64,8 @@ export interface PregateContext {
   cores: number;
   testBackend: string;
   policyFrom: 'base' | 'head';
-  /** `--from-run`: a Free Tests run whose tree.json files count as passed for this tree (lanes, lib/run-evidence.ts verifyFromRun), with the base branch's run check or why it could not be built. */
-  fromRun?: { ref: string; check: RunSource | { error: string } };
+  /** `--from-run`: a Free Tests run whose tree.json files count as passed for this tree (lanes, lib/run-evidence.ts verifyFromRun), with the base branch's run check or why it could not be built. The CI carry sets `runs`, every profile's verified run at this tree (`ref` is the remote gate's, else the first), and their files count together. */
+  fromRun?: { ref: string; check: RunSource | { error: string }; runs?: Array<{ ref: string; profile: string }> };
   /** `--no-ci-carry`: false skips the tests stage's automatic --from-run (lib/ci-carry.ts findCarry at HEAD's clean tree). */
   ciCarry?: boolean;
   /** `--remote`: run the declared remote gate now, under this spend cap. */
@@ -100,7 +100,17 @@ export interface CheckResult extends PregateCheck {
   code?: string;
   /** Per-file or per-item lines for the table body. */
   lines?: string[];
+  /** Byte range inside `log` for the failing subprocess chunk (in-memory only; omitted from pregate.json). */
+  logRange?: { start: number; end: number };
   remote?: RemoteObligation[];
+  /** Declared test-tree / local_skip globs deferred to their own CI tier (attached before --from-run reuse filtering). */
+  deferred?: string[];
+  /** True when the original lane selection had zero local tests and only deferred/remote tiers. */
+  deferredOnly?: boolean;
+  /** Selected local test files dropped because the declared runner does not support their language (not run, not covered, not owned by CI). */
+  unsupported?: string[];
+  /** True when the declared runner dropped every selected local test file so no local test ran. */
+  unsupportedOnly?: boolean;
   /** With `cause: 'environment'` (declared on PregateCheck): the kind and the line that proves it. */
   environment?: EnvironmentCause;
 }

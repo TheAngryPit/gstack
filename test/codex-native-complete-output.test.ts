@@ -124,7 +124,7 @@ describe('complete native Codex output', () => {
 
   test('other-host workflows retain their legacy execution paths and review dimensions', () => {
     const claude = (skill: string, section?: string): string => readFileSync(join(rendered, skill, section ? `sections/${section}.md` : 'SKILL.md'), 'utf8');
-    expect(claude('office-hours')).toContain('Claude subagent');
+    expect(claude('office-hours')).toContain('second opinion');
     expect(claude('office-hours', 'design-and-handoff')).toContain('Use the Agent tool');
     expect(claude('spec', 'gate-and-file')).toContain('claude -p');
     expect(claude('ship', 'documentation')).toContain('subagent_type: "general-purpose"');

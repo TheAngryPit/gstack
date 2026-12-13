@@ -22,6 +22,7 @@ const SESSION_KIND_INVENTORY: Record<string, string> = {
   'bin/gstack-session-kind': 'step 0: the explicit marker outranks every ambient signal (:41-43)',
   'bin/gstack-skill-start': 'unknown-kind note (:99-101) and SPAWNED_OVERRIDE (:205-206); _NO_HUMAN keys on the resolved kind (:107-108)',
   'bin/gstack-install-verdict.sh': 'admission: spawned refuses only with GSTACK_CAPY=1 (:117)',
+  'lib/codex-persistent.ts': 'persistent guardrail suppresses unattended/spawned sessions (:347)',
   'lib/install-verdict.ts': 'the TypeScript twin of the same admission rule (:183-188)',
   'bin/gstack-plan-reality': 'records the kind (:58)',
   'bin/gstack-ship-receipt': 'records the kind (:143, :322)',
@@ -32,7 +33,6 @@ const SESSION_KIND_INVENTORY: Record<string, string> = {
   'hosts/claude/hooks/spawned-directive.ts': 'Claude Code only (:57)',
   'hosts/claude/hooks/question-preference-hook.ts': 'Claude Code only (:506)',
   'bin/gstack-capy-install': 'writer: the Capy launcher exports unattended (:658, :677)',
-  'scripts/cso-eval-producer.ts': 'writer: sets spawned for its own producer run and restores it (:616-631)',
   'scripts/lib/shard-engine.ts': 'writer: drops the Capy launch markers from shard environments (:595)',
 };
 

@@ -9,7 +9,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { argBudget, argChunks } from '../lib/pregate/checks/lanes';
+import { argBudget, argChunks, lanesCheck } from '../lib/pregate/checks/lanes';
 import { buildContext } from '../lib/pregate/context';
 import { classifyEnvironment } from '../lib/pregate/environment';
 import { runPregate } from '../lib/pregate/index';
@@ -21,10 +21,15 @@ afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
 const FILES = 700;
 const name = (i: number, tag = 'x') => `test/big/${tag.padEnd(186, 'x')}${String(i).padStart(4, '0')}.test.js`;
 const RUNNER = [
-  'const files = process.argv.slice(2);',
-  "const failed = files.filter(f => f.includes('fail')).length;",
-  "console.log(`ℹ tests ${files.length}\\nℹ pass ${files.length - failed}\\nℹ fail ${failed}`);",
-  'process.exit(failed ? 1 : 0);',
+  "if (process.argv.slice(2).some(f => f.includes('yodd'))) { console.log('done'); process.exit(0); }",
+  "const argv = process.argv.slice(2);",
+  "const skipped = argv.filter(f => f.includes('ywskip')).length;",
+  "const files = argv.filter(f => !f.includes('zskip') && !f.includes('ywskip'));",
+  "const masked = files.filter(f => f.includes('amask')).length;",
+  "const failed = files.filter(f => f.includes('fail')).length + masked;",
+  "if (masked) console.log('MASKED_FAILURE_MARKER');",
+  "console.log(`ℹ tests ${files.length + skipped}\\nℹ pass ${files.length - failed}\\nℹ fail ${failed}\\nℹ skipped ${skipped}`);",
+  'process.exit(failed && !masked ? 1 : 0);',
 ].join('\n');
 
 async function pregateOver(tests: string[], machine: { cores: number; testBackend: string }) {
@@ -54,6 +59,91 @@ describe.skipIf(process.platform === 'win32')('a local lane whose file list is o
 
     const red = await lanesOver([...tests.slice(0, -1), name(FILES - 1, 'zfail')]);
     expect(red).toMatchObject({ status: 'fail', code: 'PREGATE_LANE_FAILED', detail: `local lane exited 1 (1 failed of ${FILES} ran; ${FILES} files; pipefail)` });
+
+    // A chunk with a counted failure that exits 0 must still fail the lane and point logRange at that failing chunk even beside an unknown-count chunk.
+    const chunks = argChunks(tests, argBudget('node scripts/count.js {files}', process.env, process.platform));
+    expect(chunks.length).toBeGreaterThanOrEqual(2);
+    const firstLen = chunks[0]!.length;
+    const maskedMixed = [
+      name(0, 'amask'),
+      ...Array.from({ length: firstLen - 1 }, (_, i) => name(i + 1)),
+      ...Array.from({ length: FILES - firstLen }, (_, i) => name(firstLen + i, 'yodd')),
+    ];
+    const maskedRepo = makeFixtureRepo({
+      pregate: { ...BASE_PREGATE, runner: 'node scripts/count.js {files}', dependencies: { ...BASE_PREGATE.dependencies, 'src/big/**': maskedMixed } },
+      baseFiles: Object.fromEntries([...maskedMixed.map(t => [t, "require('node:test');\n"]), ['src/big/.keep', ''], ['scripts/count.js', `${RUNNER}\n`]]),
+    });
+    repos.push(maskedRepo);
+    commit(maskedRepo, { 'src/big/f.js': 'exports.n = 1;\n' }, 'touch the big tree');
+    const loaded = buildContext({ repoRoot: maskedRepo.work, base: 'main', policyFrom: 'base', allowRepoCommands: true, env: { ...process.env, ...maskedRepo.env }, progress: () => {}, cores: 64, testBackend: 'local' });
+    if (!('ctx' in loaded)) throw new Error('fixture context refused');
+    const maskedLane = await lanesCheck.run(loaded.ctx);
+    expect(maskedLane).toMatchObject({
+      status: 'fail',
+      code: 'PREGATE_LANE_FAILED',
+      detail: `local lane reported 1 failed of ? ran (runner exited 0; ${FILES} files; pipefail)`,
+    });
+    expect(maskedLane.log).toBeTruthy();
+    expect(maskedLane.logRange).toBeTruthy();
+    const raw = fs.readFileSync(maskedLane.log!, 'utf8');
+    const slice = Buffer.from(raw, 'utf8').subarray(maskedLane.logRange!.start, maskedLane.logRange!.end).toString('utf8');
+    expect(slice).toContain('MASKED_FAILURE_MARKER');
+  }, 120_000);
+
+  // Value: protects=a chunk that exits 0 having run no tests fails the lane as ZERO-RUN, as the same files alone would;
+  //   fails_when=the chunks' counts are summed, so another chunk's tests hide it; why_new=#4773 sends ordinary Windows
+  //   selections through chunks; seam=runPregate --only lanes with a runner that runs nothing for zskip files
+  test('a chunk that ran no tests makes the lane zero-run, even when another chunk ran tests', async () => {
+    const tests = Array.from({ length: FILES }, (_, i) => name(i, i < FILES / 2 ? 'x' : 'zskip'));
+    const lane = await lanesOver(tests);
+    expect(lane).toMatchObject({ status: 'fail', code: 'PREGATE_LANE_FAILED' });
+    expect(lane.detail).toStartWith('ZERO-RUN: the runner reported 0 tests');
+
+    const odd = await lanesOver(Array.from({ length: FILES }, (_, i) => name(i, i < FILES / 2 ? 'yodd' : 'zskip')));
+    expect(odd).toMatchObject({ status: 'fail', code: 'PREGATE_LANE_FAILED' });
+    expect(odd.detail).toStartWith('ZERO-RUN: the runner reported 0 tests');
+  }, 120_000);
+
+  // Value: protects=a chunk or serial file reporting 0 executed + N skipped inside an otherwise-executing lane passes
+  //   with clear skip disclosure, whereas an all-skipped lane (total executed=0) fails ZERO-RUN;
+  //   fails_when=partial skip fails the whole lane, hides skips, or all-skipped passes; seam=runPregate --only lanes
+  test('partial-skip chunk and serial file disclose skips without failing the lane; all-skipped fails ZERO-RUN', async () => {
+    const baseFiles = Array.from({ length: FILES }, (_, i) => name(i));
+    const chunks = argChunks(baseFiles, argBudget('node scripts/count.js {files}', process.env, process.platform));
+    expect(chunks.length).toBeGreaterThanOrEqual(2);
+    const firstChunk = chunks[0]!.length;
+    const skippedCount = FILES - firstChunk;
+    const partialFiles = Array.from({ length: FILES }, (_, i) => name(i, i < firstChunk ? 'x' : 'ywskip'));
+    const partial = await lanesOver(partialFiles);
+    expect(partial.status).toBe('pass');
+    expect(partial.detail).toContain(`${firstChunk} tests ran in ${FILES} file(s), exit 0; ${skippedCount} skipped`);
+    expect((partial.lines ?? []).some(l => l.includes(`skipped-only run (${skippedCount} skipped, 0 executed):`))).toBe(true);
+
+    const allSkipped = await lanesOver(Array.from({ length: FILES }, (_, i) => name(i, 'ywskip')));
+    expect(allSkipped).toMatchObject({ status: 'fail', code: 'PREGATE_LANE_FAILED' });
+    expect(allSkipped.detail).toStartWith('ZERO-RUN: the runner reported 0 tests');
+    expect(allSkipped.detail).toContain(`${FILES} skipped, 0 executed`);
+
+    // Serial file reporting 0 executed + N skipped alongside an executing unit file in the same group.
+    const repo = makeFixtureRepo({
+      pregate: {
+        ...BASE_PREGATE,
+        runner: 'node --test {files}',
+        serial_patterns: ['test/serial-*.test.js'],
+        dependencies: { ...BASE_PREGATE.dependencies, 'lib/util.js': ['test/util.test.js', 'test/serial-skip.test.js'] },
+      },
+      baseFiles: {
+        'test/serial-skip.test.js': "const test = require('node:test');\ntest.skip('platform only', () => {});\ntest.skip('second skip', () => {});\n",
+      },
+    });
+    repos.push(repo);
+    commit(repo, { 'lib/util.js': 'exports.add = (a, b) => b + a;\n' }, 'touch util');
+    const loaded = buildContext({ repoRoot: repo.work, base: 'main', policyFrom: 'base', allowRepoCommands: true, env: { ...process.env, ...repo.env }, progress: () => {}, cores: 64, testBackend: 'local' });
+    if (!('ctx' in loaded)) throw new Error('fixture context refused');
+    const serialLane = (await runPregate(loaded.ctx, { stage: 'tests', only: ['lanes'] })).checks.find(c => c.id === 'lanes')!;
+    expect(serialLane.status).toBe('pass');
+    expect(serialLane.detail).toContain('1 tests ran in 2 file(s) (1 serial), exit 0; 2 skipped');
+    expect((serialLane.lines ?? []).some(l => l.includes('skipped-only run (2 skipped, 0 executed): test/serial-skip.test.js'))).toBe(true);
   }, 120_000);
 });
 
@@ -100,6 +190,18 @@ describe('argChunks and argBudget', () => {
     expect(linux).toBeLessThan(128 * 1024);
     expect(argBudget('bun test {files}', { BIG: 'x'.repeat(900 * 1024) }, 'linux')).toBeLessThan(1024 * 1024 - 64 * 1024 - 900 * 1024);
     expect(argBudget('bun test {files}', {}, 'win32')).toBeLessThan(32 * 1024);
+  });
+
+  // Value: protects=on Windows a lane's whole `bash -c` string, supervise's `set -o pipefail; ` prefix included, fits the
+  //   8,186 characters Git Bash keeps of one argument, so a long file list runs as chunks instead of arriving cut;
+  //   fails_when=the Windows cap is the 32,767-character CreateProcess limit or the prefix is not counted; why_new=#4773, a
+  //   172-file vitest lane of 8,244 characters exited 2 with an empty log; seam=none
+  test('the budget counts the pipefail prefix, and on Windows the whole command fits Git Bash\'s 8,186 characters', () => {
+    const runner = 'npx vitest run {files}';
+    const command = (platform: NodeJS.Platform) => 'set -o pipefail; ' + runner.replace('{files}', 'x'.repeat(argBudget(runner, {}, platform)));
+    expect(command('win32').length).toBeLessThanOrEqual(8186);
+    expect(Buffer.byteLength(command('linux'))).toBeLessThanOrEqual(96 * 1024 - 512);
+    expect(argBudget('cargo test -p core', {}, 'win32')).toBe(Infinity);
   });
 });
 

@@ -90,7 +90,7 @@ export function generateSnapshotFlags(_ctx: TemplateContext): string {
   lines.push('**Flag details:**');
   lines.push('- `-d <N>`: depth 0 = root element only, 1 = root + direct children, etc. Default: unlimited. Works with all other flags including `-i`.');
   lines.push('- `-s <sel>`: any valid CSS selector (`#main`, `.content`, `nav > ul`, `[data-testid="hero"]`). Scopes the tree to that subtree.');
-  lines.push('- `-D`: outputs a unified diff (lines prefixed with `+`/`-`/` `) comparing the current snapshot against the previous one. First call stores the baseline and returns the full tree. Baseline persists across navigations until the next `-D` call resets it.');
+  lines.push('- `-D`: outputs a unified diff (lines prefixed with `+`/`-`/` `) comparing the current snapshot against the previous one taken with matching view flags (`-i`/`-c`/`-d`/`-s`/`-C` and frame). First call stores the baseline and returns the full tree; changing view flags reports the mismatch and stores the new baseline. Every snapshot (with or without `-D`) updates the single baseline for that tab, which persists across navigations.');
   lines.push('- `-a`: saves an annotated screenshot (PNG) with red overlay boxes and @ref labels drawn on each interactive element. The screenshot is a separate output from the text tree — both are produced when `-a` is used.');
   lines.push('');
   lines.push('**Ref numbering:** @e refs are assigned sequentially (@e1, @e2, ...) in tree order.');
@@ -202,7 +202,7 @@ ${setup}
 
 ### Translate the Aside scripts step by step
 
-Every \`aside repl\` script in this skill maps onto \`$B\` commands. State persists between calls, so a flow is a command sequence, not one script; navigation invalidates \`snapshot\` refs (re-snapshot before clicking by ref); start every pass with \`$B goto\`.
+Every \`aside repl\` script in this skill maps onto \`$B\` commands. State persists between calls, so a flow is a command sequence, not one script; navigation invalidates \`snapshot\` refs (re-snapshot before clicking by ref); start each pass once with \`$B console --clear\` (active tab only, starting a fresh console/pageerror run boundary — not between same-pass navigations; or \`$B newtab <url>\` if an outgoing page has unload timers) then \`$B goto\`.
 
 | Aside script step | \`$B\` equivalent |
 |---|---|
@@ -210,16 +210,16 @@ Every \`aside repl\` script in this skill maps onto \`$B\` commands. State persi
 | \`snapshot(pg, { interactive: true })\` → \`s.tree\` | \`$B snapshot -i\` |
 | \`pg.locator("e12").click()\` | \`$B click @e12\` |
 | \`pg.fill(sel, text)\` | \`$B fill @eN "text"\` |
-| \`DIFF_START\`/\`DIFF_END\` (\`s.diff\`) | \`$B snapshot -D\` |
-| \`CONSOLE_ERRORS=\` (the console hook) | \`$B console --errors\` |
-| \`pg.screenshot({ path })\` + the \`ASIDE_DIR\` copy | \`$B screenshot <path>\` (already on disk) |
+| \`DIFF_START\`/\`DIFF_END\` (\`s.diff\`) | \`$B snapshot -i -D\` (matches \`$B snapshot -i\`; pair \`$B snapshot\` with \`$B snapshot -D\` when non-interactive text changes matter) |
+| \`CONSOLE_ERRORS=\` (the console hook) | \`$B console --errors\` (active tab + uncaught pageerrors since pass-start \`$B console --clear\`) |
+| \`pg.screenshot()\` + \`saveArtifact\` | \`$B screenshot <path>\` (already on disk) |
 | \`annotatedScreenshot(pg)\` | \`$B snapshot -i -a -o <path>\` |
 | the responsive loop (\`Emulation.setDeviceMetricsOverride\`) | \`$B responsive <prefix>\` |
 | the links script (\`LINK <status> <url>\`) | \`$B links\` (\`text → href\`, no status); for statuses run the HEAD-fetch loop via \`$B js\` |
 | \`document.body.innerText\` (\`TEXT_START\`/\`TEXT_END\`) | \`$B text\` |
 | \`NAV=\` / \`RESOURCES=\` | \`$B perf\` (+ \`$B js "<expr>"\` for resources) |
 | \`pg.evaluate(() => ...)\` | \`$B js "<expr>"\` (\`$B eval <file>\` for multi-line) |
-| \`pg.pdf({ path })\` | \`$B pdf <out> [flags]\` |
+| \`pg.pdf()\` + \`saveArtifact\` | \`$B pdf <out> [flags]\` |
 | \`closeTab(pg)\` | nothing (daemon tabs persist); \`$B closetab\` when done |
 
 Label \`$B\` output with the same evidence lines (\`URL=\`, \`CONSOLE_ERRORS=\`, \`DIFF_START\`/\`DIFF_END\`) so the report reads the same.

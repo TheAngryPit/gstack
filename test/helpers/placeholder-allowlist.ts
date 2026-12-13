@@ -129,8 +129,7 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<AMENDMENT_CHECKPOINT>': { grammar: QUOTED, what: 'checkpoint path printed by autoplan', quoted: true },
   '<prepared-prompt-file>': { grammar: QUOTED, what: 'prompt file path printed by the prepare step', quoted: true },
   '<run-dir>': { grammar: QUOTED, what: 'run directory printed by an earlier block', quoted: true },
-  '<ASIDE_DIR>': { grammar: QUOTED, what: 'Aside output directory printed by an earlier block', quoted: true },
-  '<ASIDE_DIR or $_TMP>': { grammar: QUOTED, what: 'Aside output directory printed by an earlier block', quoted: true },
+  '<SAVED= or DUMP= path>': { grammar: QUOTED, what: 'dump file path printed by the Aside or fallback dump block', quoted: true },
   '<REPORT_DIR from Setup>': { grammar: QUOTED, what: 'report directory printed by Setup', quoted: true },
   '<the FILE path printed above>': { grammar: QUOTED, what: 'file path printed by the previous block', quoted: true },
   '<scanned complete archive input path>': { grammar: QUOTED, what: 'exact private input path emitted by the archive allocator', quoted: true },
@@ -207,7 +206,7 @@ export const IDENTIFIER_PLACEHOLDERS: Record<string, IdentifierGrammar> = {
   '<new|resume>': { grammar: oneOf('new', 'resume'), what: 'Codex consult session mode' },
   '<prompt-path>': { grammar: QUOTED, what: 'benchmark prompt file path', quoted: true },
   '<user-args>': {
-    grammar: /^(?:(?:--(?:incremental|full|dry-run|quiet|no-code|no-memory|no-brain-sync|code-only|dream|no-dream|allow-reclone|prune-gone-worktrees)|--sources [a-z][a-z0-9_,-]*)(?: (?=-)|$))*$/,
+    grammar: /^(?:(?:--(?:incremental|full|dry-run|quiet|no-code|no-memory|no-brain-sync|code-only|embed|no-embed|dream|no-dream|allow-reclone|prune-gone-worktrees)|--sources [a-z][a-z0-9_,-]*)(?: (?=-)|$))*$/,
     what: 'gstack-gbrain-sync flags (space-separated; --sources takes one comma-separated type list)',
     list: true,
   },

@@ -13,7 +13,7 @@ import { HOST_PATHS } from '../scripts/resolvers/types';
  */
 
 const ROOT = join(import.meta.dir, '..');
-const SKILLS = ['review', 'qa', 'verify'];
+const SKILLS = ['review', 'qa', 'build-check'];
 // splitCatalogDescription cuts a longer Claude lead with "...", which drops the end of the when-clause.
 const LEAD_CAP = 200;
 // test/catalog-budget.test.ts PER_SKILL_BYTE_CAP: name + Claude description bytes.
@@ -85,8 +85,8 @@ describe('discovery-target descriptions (GST-1088)', () => {
     ['review my changes before I merge', 'review'],
     ['test the site and fix what you find', 'qa'],
     ['can you qa test this page', 'qa'],
-    ['run the checks and make it green', 'verify'],
-    ['verify my change', 'verify'],
+    ['run the checks and make it green', 'build-check'],
+    ['make the tests pass', 'build-check'],
   ];
   for (const [prompt, want] of PROMPTS) {
     test('untold prompt "' + prompt + '" carries ' + (want ? 'a ' + want + ' trigger and no other' : 'no') + ' target trigger', () => {
@@ -150,7 +150,7 @@ describe('contract-done-means renderer', () => {
     items: [
       { id: 'debug-report', kind: 'report_labels', heading: 'DEBUG REPORT', labels: ['Symptom', 'Root cause', 'Status'] },
       { id: 'specialists-dispatched', kind: 'selected_specialists_dispatched', marker: 'Dispatching N specialists:' },
-      { id: 'adversarial-pass', kind: 'agent_dispatch', match: 'chaos engineer' },
+      { id: 'adversarial-pass', kind: 'agent_dispatch', match: 'defensive-security and chaos engineer' },
     ],
   }, 'fixture/SKILL.md.tmpl');
   const out = renderDoneMeans(all, HOST_PATHS.claude.binDir, true);
@@ -159,7 +159,21 @@ describe('contract-done-means renderer', () => {
     expect(out).toContain('## Done means');
     expect(out).toContain('- ' + BT + 'debug-report' + BT + ': a ' + BT + 'DEBUG REPORT' + BT + ' with Symptom, Root cause and Status filled in (' + BT + 'none: <why>' + BT + " where the skill's own stop rule leaves one empty).");
     expect(out).toContain('- ' + BT + 'specialists-dispatched' + BT + ': the specialist selection printed (' + BT + 'Dispatching N specialists:' + BT + ' ...), then one Agent dispatch per specialist it names (none when a small diff skips them).');
-    expect(out).toContain('- ' + BT + 'adversarial-pass' + BT + ': an Agent dispatch for the adversarial pass, its prompt including "chaos engineer".');
+    expect(out).toContain('- ' + BT + 'adversarial-pass' + BT + ': an Agent dispatch for the adversarial pass, its prompt including "defensive-security and chaos engineer".');
+  });
+
+  test('a contract with an inline single-pass limit says so on the specialists line, which the dispatch line below spells out', () => {
+    const specialists = { id: 'specialists-dispatched', kind: 'selected_specialists_dispatched', marker: 'Dispatching N specialists:', large_diff: { marker: 'DIFF_LINES: N', over: 200, names: ['cross-cutting'] } };
+    const audit = { id: 'edge-case-audit', kind: 'agent_dispatch', match: 'defensive-security and chaos engineer', inline_under: { marker: 'PROD_DIFF_LINES: N', under: 100, total_marker: 'DIFF_LINES: N', total_under: 500 } };
+    const render = (items: unknown[]) => renderDoneMeans(parseSkillContract({ version: 1, items }, 'fixture/SKILL.md.tmpl'), HOST_PATHS.claude.binDir, true);
+    const selection = 'the specialist selection printed (' + BT + 'Dispatching N specialists:' + BT + ' ...)';
+    const inline = render([specialists, audit]);
+    expect(inline).toContain('- ' + BT + 'specialists-dispatched' + BT + ': unless inline (below), ' + selection);
+    expect(inline).toContain('plus ' + BT + 'cross-cutting' + BT + ' when ' + BT + 'DIFF_LINES: N' + BT + ' > 200.');
+    expect(inline).toContain('(or inline single-pass when low-risk and ' + BT + 'PROD_DIFF_LINES: N' + BT + ' < 100, ' + BT + 'DIFF_LINES: N' + BT + ' < 500).');
+    expect(render([audit, specialists])).toContain('- ' + BT + 'specialists-dispatched' + BT + ': ' + selection);
+    expect(render([specialists, { ...audit, inline_under: undefined }])).toContain('- ' + BT + 'specialists-dispatched' + BT + ': ' + selection);
+    expect(readFileSync(join(ROOT, 'review', 'SKILL.md'), 'utf8')).toContain('- ' + BT + 'specialists-dispatched' + BT + ': 0 specialists by default; on ' + BT + '--army' + BT + '/' + BT + '--deep' + BT + ', print ' + BT + 'Dispatching N specialists:' + BT + ' and dispatch one Agent per named specialist.');
   });
 
   test('points to check and waive in the routing-and-contracts doc, never the off switch', () => {
@@ -224,12 +238,12 @@ describe('contract-done-means renderer', () => {
   test('a host that suppresses, or a loadout that excludes, the step an item checks leaves that item out', () => {
     const render = (host: string, excluded: string[] = []) => generateContractDoneMeans({ skillName: 'review', tmplPath: join(ROOT, 'review', 'SKILL.md.tmpl'), host, paths: HOST_PATHS[host], modules: excluded.length ? { name: 'test', excluded: new Set(excluded) } : undefined } as unknown as Parameters<typeof generateContractDoneMeans>[0]);
     const ids = (host: string, excluded: string[] = []) => [...render(host, excluded).matchAll(/^- \u0060([a-z-]+)\u0060:/gm)].map(m => m[1]);
-    expect(ids('claude', ['section:review/review-army', 'section:review/adversarial'])).toEqual(['review-report']);
-    expect(ids('claude')).toEqual(['specialists-dispatched', 'adversarial-pass', 'review-report']);
-    expect(ids('codex')).toEqual(['adversarial-pass', 'review-report']);
+    expect(ids('claude', ['section:review/review-army', 'section:review/edge-case-audit'])).toEqual(['review-report']);
+    expect(ids('claude')).toEqual(['specialists-dispatched', 'edge-case-audit', 'outside-voice', 'review-report']);
+    expect(ids('codex')).toEqual(['edge-case-audit', 'review-report']);
     expect(ids('hermes')).toEqual(['review-report']);
-    expect(render('codex')).toContain('- ' + BT + 'adversarial-pass' + BT + ': a ' + BT + 'spawn_agent' + BT + ' (' + BT + 'task_name: adversarial' + BT + '), its prompt including "Think like an attacker and a chaos engineer".');
-    expect(render('claude')).toContain('- ' + BT + 'adversarial-pass' + BT + ': an Agent dispatch for the adversarial pass, its prompt including "Think like an attacker and a chaos engineer".');
+    expect(render('codex')).toContain('- ' + BT + 'edge-case-audit' + BT + ': inline ' + BT + 'EDGE-CASE AUDIT (inline):' + BT + ' by default, or a ' + BT + 'spawn_agent' + BT + ' (' + BT + 'task_name: edge-case-audit' + BT + ', ' + BT + 'fork_turns: "none"' + BT + '), its prompt including "defensive-security and chaos engineer" on ' + BT + '--army' + BT + '/' + BT + '--deep' + BT + '.');
+    expect(render('claude')).toContain('- ' + BT + 'edge-case-audit' + BT + ': inline ' + BT + 'EDGE-CASE AUDIT (inline):' + BT + ' by default, or an Agent dispatch for the edge case audit, its prompt including "defensive-security and chaos engineer" on ' + BT + '--army' + BT + '/' + BT + '--deep' + BT + '.');
     expect(renderDoneMeans({ version: 1, items: [] }, HOST_PATHS.claude.binDir)).toBe('');
   });
 

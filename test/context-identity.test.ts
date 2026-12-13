@@ -30,12 +30,8 @@ function bashBlockAfter(skillFile: string, heading: string, contains?: string): 
   throw new Error(`${skillFile}: no bash block after ${heading}`);
 }
 
-const SAVE_PATH_BLOCK = bashBlockAfter('context-save/SKILL.md', '### Step 4: Write saved-context file').replace(
-  'TIMESTAMP=$(date +%Y%m%d-%H%M%S)',
-  'TIMESTAMP="$TEST_TIMESTAMP"',
-);
-const STAMP_BLOCK = bashBlockAfter('context-save/SKILL.md', '### Step 4: Write saved-context file', '--stamp-checkpoint');
-const RESTORE_BLOCK = bashBlockAfter('context-restore/SKILL.md', '### Step 1: Find saved contexts');
+const SAVE_BLOCK = bashBlockAfter('context-save/SKILL.md', '### Step 2: Save and stamp in one call', 'gstack-context-checkpoint save');
+const RESTORE_BLOCK = bashBlockAfter('context-restore/SKILL.md', '### Step 1: Find saved contexts', 'gstack-context-checkpoint restore');
 
 let tmp: string;
 let home: string;
@@ -66,19 +62,20 @@ function repo(name: string, origin?: string): string {
   return dir;
 }
 
-/** The context-save flow: path block, the agent's Write, then the stamp block. */
+/** The context-save flow: single-call save + stamp extracted from context-save/SKILL.md. */
 function save(cwd: string, title: string, timestamp: string, branch = 'main', extra: Record<string, string> = {}): string {
-  const paths = sh(SAVE_PATH_BLOCK, cwd, { TITLE_RAW: title, TEST_TIMESTAMP: timestamp });
-  expect(paths.status).toBe(0);
-  const file = paths.stdout.match(/^FILE=(.+)$/m)![1];
-  fs.writeFileSync(file, `---\nstatus: in-progress\nbranch: ${branch}\ntimestamp: ${timestamp}\n---\n\n## Working on: ${title}\n`);
-  const stamp = sh(STAMP_BLOCK.replace('FILE="<the FILE path printed above>"', `FILE=${JSON.stringify(file)}`), cwd, extra);
-  expect(stamp.stdout).toContain('STAMPED');
-  return file;
+  const body = `---\nstatus: in-progress\nbranch: ${branch}\ntimestamp: ${timestamp}\n---\n\n## Working on: ${title}`;
+  const bodyFile = path.join(tmp, `body-${Date.now()}-${Math.random().toString(36).slice(2)}.md`);
+  fs.writeFileSync(bodyFile, body);
+  const script = SAVE_BLOCK.replace('<the FILE path printed above>', bodyFile);
+  const res = sh(script, cwd, { TITLE_RAW: title, GSTACK_CHECKPOINT_TIMESTAMP: timestamp, ...extra });
+  expect(res.status, res.stderr).toBe(0);
+  expect(res.stdout).toContain('STAMPED');
+  return res.stdout.match(/^FILE=(.+)$/m)![1];
 }
 
-function restore(cwd: string, branch = 'main') {
-  const r = sh(RESTORE_BLOCK, cwd, { CURRENT_BRANCH: branch });
+function restore(cwd: string, branch = 'main', extra: Record<string, string> = {}) {
+  const r = sh(RESTORE_BLOCK, cwd, { CURRENT_BRANCH: branch, ...extra });
   expect(r.status).toBe(0);
   const lines = r.stdout.split('\n').filter(Boolean);
   const candidates = lines.filter((l) => l.startsWith('/'));
@@ -149,38 +146,52 @@ describe('context-restore never presents another project checkpoint as latest', 
     expect(own.latest).toBe(aFile);
   });
 
-  test('two projects still sharing one bucket: the foreign newer checkpoint is never "latest"', () => {
-    // github.com/product/repo and gitlab.com/product/repo are 2-segment remotes
-    // and so keep the same slug (product-repo); identity tells them apart.
+  test('two projects with colliding 2-segment remotes isolate by default, and still guard explicitly shared buckets', () => {
+    // By default, github.com/product/repo and gitlab.com/product/repo now isolate
+    // into distinct buckets via .repo-identity ownership.
     const gh = repo('gh', 'https://github.com/product/repo.git');
     const gl = repo('gl', 'git@gitlab.com:product/repo.git');
-    const own = save(gl, 'gitlab work', '20261001-090000');
-    const foreign = save(gh, 'github work', '20261001-110000');
+    const isolatedGl = save(gl, 'gitlab isolated', '20261001-080000');
+    const isolatedGh = save(gh, 'github isolated', '20261001-083000');
+    expect(path.dirname(isolatedGl)).not.toBe(path.dirname(isolatedGh));
+
+    // Defense-in-depth: if two projects still share one bucket (e.g. pinned via
+    // GSTACK_PROJECT_SLUG or pre-v3 shared history), identity still separates them.
+    const sharedEnv = { GSTACK_PROJECT_SLUG: 'shared-product-repo' };
+    const own = save(gl, 'gitlab work', '20261001-090000', 'main', sharedEnv);
+    const foreign = save(gh, 'github work', '20261001-110000', 'main', sharedEnv);
     expect(path.dirname(own)).toBe(path.dirname(foreign));
 
-    const r = restore(gl);
+    const r = restore(gl, 'main', sharedEnv);
     expect(r.latest).toBe(own);
     expect(r.candidates).not.toContain(foreign);
     expect(r.lines).toContain(`FOREIGN ${foreign}`);
     expect(r.out).toContain('SHARED_BUCKET: 1 checkpoint(s) here were saved by another project');
 
-    // With no checkpoint of its own, gh's view of gl's bucket shows nothing as latest.
+    // With no checkpoint of its own, gh's view of the shared bucket shows nothing as latest.
     fs.rmSync(foreign);
-    const other = restore(gh);
+    const other = restore(gh, 'main', sharedEnv);
     expect(other.latest).toBeUndefined();
     expect(other.out).toContain('NO_VERIFIED_CHECKPOINTS');
     expect(other.lines).toContain(`FOREIGN ${own}`);
   });
 
-  test('unstamped checkpoints: trusted in an unshared bucket, UNVERIFIED once another project wrote there', () => {
+  test('unstamped checkpoints: ambiguous legacy buckets are not claimed by startup order; trusted when owned, UNVERIFIED once another project wrote there', () => {
     const gh = repo('gh', 'https://github.com/product/repo.git');
     const gl = repo('gl', 'git@gitlab.com:product/repo.git');
     const old = legacyCheckpoint('product-repo', '20260901-090000-pre-stamp.md');
 
-    expect(restore(gh).latest).toBe(old);
+    // Without ownership evidence or prior cache, gh does not claim the ambiguous
+    // unstamped legacy bucket by startup order.
+    expect(restore(gh).latest).toBeUndefined();
 
-    const foreign = save(gl, 'gitlab work', '20261001-110000');
-    const r = restore(gh);
+    // When pointing explicitly at that bucket (or on a pre-v3 single-repo upgrade),
+    // unstamped checkpoints remain trusted until another project writes there.
+    const sharedEnv = { GSTACK_PROJECT_SLUG: 'product-repo' };
+    expect(restore(gh, 'main', sharedEnv).latest).toBe(old);
+
+    const foreign = save(gl, 'gitlab work', '20261001-110000', 'main', sharedEnv);
+    const r = restore(gh, 'main', sharedEnv);
     expect(r.latest).toBeUndefined();
     expect(r.lines).toContain(`UNVERIFIED ${old}`);
     expect(r.lines).toContain(`FOREIGN ${foreign}`);

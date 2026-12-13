@@ -12,11 +12,11 @@
 #
 #   2. Schema-aware (plan-tune cathedral T3):
 #        gstack-settings-hook add-event --event <name — see the validator in add-event> \
-#          --command <cmd> --source <tag> [--matcher <regex>] [--timeout <s>]
-#        gstack-settings-hook ensure-event --event ... --command ... --source ... [--matcher ...] [--timeout <s>]
+#          --command <cmd> --source <tag> [--matcher <regex>] [--timeout <s>] [--command-windows <cmd>]
+#        gstack-settings-hook ensure-event --event ... --command ... --source ... [--matcher ...] [--timeout <s>] [--command-windows <cmd>]
 #        gstack-settings-hook remove-source --source <tag> [--event <name>]
 #                                          # removes items the table identifies as <tag>'s, tagged or not
-#        gstack-settings-hook diff-event   --event ... --command ... --source ... [--matcher ...]
+#        gstack-settings-hook diff-event   --event ... --command ... --source ... [--matcher ...] [--command-windows <cmd>]
 #        gstack-settings-hook rollback     # restore latest backup (single-step undo)
 #        gstack-settings-hook list-sources # show all gstack-tagged hook entries
 #        gstack-settings-hook list-items --event <name> [--owned-by <tag>] [--command-regex <js-re>]
@@ -102,10 +102,10 @@ if [ -z "$ACTION" ]; then
 Usage:
   gstack-settings-hook add <hook-command>             # legacy SessionStart add
   gstack-settings-hook remove <hook-command>          # legacy SessionStart remove
-  gstack-settings-hook add-event --event <name> --command <cmd> --source <tag> [--matcher <re>] [--timeout <s>]
-  gstack-settings-hook ensure-event --event <name> --command <cmd> --source <tag> [--matcher <re>] [--timeout <s>]
+  gstack-settings-hook add-event --event <name> --command <cmd> --source <tag> [--matcher <re>] [--timeout <s>] [--command-windows <cmd>]
+  gstack-settings-hook ensure-event --event <name> --command <cmd> --source <tag> [--matcher <re>] [--timeout <s>] [--command-windows <cmd>]
   gstack-settings-hook remove-source --source <tag> [--event <name>]   # tagged OR table-identified items of <tag>
-  gstack-settings-hook diff-event --event <name> --command <cmd> --source <tag> [--matcher <re>] [--timeout <s>]
+  gstack-settings-hook diff-event --event <name> --command <cmd> --source <tag> [--matcher <re>] [--timeout <s>] [--command-windows <cmd>]
   gstack-settings-hook prune-stale [--repoint <root>] [--all]
   gstack-settings-hook rollback
   gstack-settings-hook list-sources
@@ -165,6 +165,7 @@ var KNOWN_HOOKS = {
   "autoplan-stop-gate-publish": { source: "gstack-autoplan-gate", event: "PreToolUse", matcher: "Bash", relpath: "hosts/claude/hooks/autoplan-stop-gate-publish" },
   "codex-skill-route-hook":   { source: "gstack-skill-route", event: "UserPromptSubmit", matcher: "", relpath: "hosts/codex/hooks/codex-skill-route-hook", host: "codex" },
   "codex-destructive-guard-hook": { source: "gstack-destructive-guard", event: "PreToolUse", matcher: "Bash", relpath: "hosts/codex/hooks/codex-destructive-guard-hook", host: "codex" },
+  "codex-freeze-hook":        { source: "gstack-freeze", event: "PreToolUse", matcher: "apply_patch", relpath: "hosts/codex/hooks/codex-freeze-hook", host: "codex" },
   "codex-skill-contract-stop-hook": { source: "gstack-skill-contract", event: "Stop", matcher: "", relpath: "hosts/codex/hooks/codex-skill-contract-stop-hook", host: "codex" }
 };
 // GSTACK_HOOKS_FORMAT=codex: the file is Codex hooks.json, and only rows with
@@ -271,13 +272,20 @@ function gsCodexConfigClash() {
 // or "*" as every tool, [A-Za-z0-9_|] as exact names and anything else as an
 // unanchored regex (Rust syntax: a leading (?i), (?m) or (?s) group and \A / \z
 // are translated). A matcher JS still cannot compile counts as a clash
-// (refusal is the safe side). Bash, the only tool a Codex row names, has no matcher aliases.
+// (refusal is the safe side). Codex matches apply_patch against Edit and Write
+// aliases in PreToolUse matchers, while Bash has no matcher aliases.
+var CODEX_MATCHER_ALIASES = { apply_patch: ["apply_patch", "Edit", "Write"] };
 function gsCodexClashRow(cmd, event, matcher) {
   var b = gsBaseOf(cmd);
   var row = Object.prototype.hasOwnProperty.call(KNOWN_HOOKS, b) ? KNOWN_HOOKS[b] : null;
   if (!row || !gsOwnedRow(cmd, event, row.matcher)) return null;
   if (!row.matcher || matcher === undefined || matcher === null || matcher === "" || matcher === "*") return row;
-  var tools = row.matcher.split("|");
+  var tools = [];
+  row.matcher.split("|").forEach(function (t) {
+    (CODEX_MATCHER_ALIASES[t] || [t]).forEach(function (alias) {
+      if (tools.indexOf(alias) < 0) tools.push(alias);
+    });
+  });
   if (/^[A-Za-z0-9_|]+$/.test(matcher)) {
     var names = matcher.split("|");
     return tools.some(function (t) { return names.indexOf(t) >= 0; }) ? row : null;
@@ -719,6 +727,7 @@ case "$ACTION" in
     SOURCE=""
     MATCHER=""
     TIMEOUT=""
+    COMMAND_WINDOWS=""
     shift
     while [ $# -gt 0 ]; do
       case "$1" in
@@ -727,11 +736,21 @@ case "$ACTION" in
         --source)  SOURCE="$2"; shift 2 ;;
         --matcher) MATCHER="$2"; shift 2 ;;
         --timeout) TIMEOUT="$2"; shift 2 ;;
+        --command-windows)
+          if [ $# -lt 2 ]; then
+            echo "--command-windows requires a value" >&2
+            exit 1
+          fi
+          COMMAND_WINDOWS="$2"; shift 2 ;;
         *) echo "unknown flag: $1" >&2; exit 1 ;;
       esac
     done
     if [ -z "$EVENT" ] || [ -z "$COMMAND" ] || [ -z "$SOURCE" ]; then
       echo "add-event/ensure-event/diff-event require --event, --command, --source" >&2
+      exit 1
+    fi
+    if [ -n "$COMMAND_WINDOWS" ] && [ "${GSTACK_HOOKS_FORMAT:-}" != codex ]; then
+      echo "--command-windows is only supported with GSTACK_HOOKS_FORMAT=codex" >&2
       exit 1
     fi
     case "$EVENT" in
@@ -753,6 +772,8 @@ case "$ACTION" in
     GSTACK_SOURCE="$SOURCE" \
     GSTACK_MATCHER="$MATCHER" \
     GSTACK_TIMEOUT="$TIMEOUT" \
+    MSYS2_ENV_CONV_EXCL='GSTACK_COMMAND_WINDOWS' \
+    GSTACK_COMMAND_WINDOWS="$COMMAND_WINDOWS" \
     GSTACK_DIFF_ONLY="$DIFF_ONLY" \
     GSTACK_ENSURE="$ENSURE" \
         bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "$_HOOK_JS_PRELUDE"'gsMain(function () {
@@ -762,6 +783,7 @@ case "$ACTION" in
       const source = process.env.GSTACK_SOURCE;
       const matcher = process.env.GSTACK_MATCHER || "";
       const timeoutRaw = process.env.GSTACK_TIMEOUT || "";
+      const commandWindows = process.env.GSTACK_COMMAND_WINDOWS || "";
       const diffOnly = process.env.GSTACK_DIFF_ONLY === "1";
       const ensure = process.env.GSTACK_ENSURE === "1";
 
@@ -779,6 +801,12 @@ case "$ACTION" in
       // quoting step would drift per call site).
       const cmdNorm = gsQuoteCmd(gsStripWrap(cmd), gsHadBashPrefix(cmd));
       const hookEntry = { type: "command", command: cmdNorm };
+      if (GS_CODEX && commandWindows) {
+        if (/[\x00-\x1f\x7f\u0085\u2028\u2029]/.test(commandWindows)) {
+          throw new Error("--command-windows must be a single-line command without control characters");
+        }
+        hookEntry.commandWindows = commandWindows;
+      }
       if (timeoutRaw) {
         const n = Number(timeoutRaw);
         if (Number.isFinite(n) && n > 0) hookEntry.timeout = n;
@@ -1072,7 +1100,17 @@ case "$ACTION" in
                 const target = root + "/" + row.relpath;
                 if (gsIsAlive(target)) {
                   const newCmd = gsQuoteCmd(target, gsHadBashPrefix(cmdRaw));
-                  if (h.command !== newCmd) { h.command = newCmd; repointed++; }
+                  if (h.command !== newCmd) {
+                    if (GS_CODEX && (h.commandWindows !== undefined || h.command_windows !== undefined)) {
+                      if (gsIsAlive(cmdRaw)) {
+                        throw Object.assign(new Error("prune-stale: cannot repoint live Codex hook carrying commandWindows (" + event + " " + row.source + ") without regenerating its Windows launcher; re-run ./setup"), { gstackUnreadableSettings: true });
+                      }
+                      delete h.commandWindows;
+                      delete h.command_windows;
+                    }
+                    h.command = newCmd;
+                    repointed++;
+                  }
                   // Within-entry twin collapse: two dead copies of the same
                   // hook re-point to the same canonical command -- keeping
                   // both would fire the hook twice per event, forever.

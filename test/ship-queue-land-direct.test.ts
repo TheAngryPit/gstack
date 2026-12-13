@@ -11,7 +11,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
-import { LAND_KEY_VERSION, MERGE_KEY_VERSION, RELEASE_GATE_KEY_VERSION, validatePolicy } from '../lib/ship-policy';
+import { DEFAULT_POLICY, LAND_KEY_VERSION, MERGE_KEY_VERSION, RELEASE_GATE_KEY_VERSION, validatePolicy } from '../lib/ship-policy';
+import { stampedFiles } from '../lib/ship-queue-land-direct';
 import { LAND_MERGE_COMMIT_PATHS_KEY_VERSION } from '../lib/ship-policy-keys';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 import { shippedBody } from './helpers/ship-queue-train-fixture';
@@ -21,7 +22,7 @@ import { bumpVersion } from '../crew/lib/version-gate-train';
 import { openRelease } from '../lib/release-stamp';
 import type { MergedRun } from '../lib/land-merged-checks';
 import { bunIsolationArgs } from '../lib/bun-isolation';
-import { readLock, writeLock } from '../crew/lib/ship-queue-land-lock';
+import { readLock, thisProcess, writeLock, LAND_LOCK_REF } from '../crew/lib/ship-queue-land-lock';
 import { flakyGit } from './helpers/flaky-git';
 import { runBackstop } from '../crew/scripts/train-backstop';
 import { readTrainNotes } from '../crew/scripts/release-cut';
@@ -130,6 +131,8 @@ function runMergedChecks(root: string, base: string, pin: string, checks: string
   if (r.status !== 0) throw new Error(`runMergedChecks child exited ${r.status ?? r.signal}: ${r.stderr}`);
   return JSON.parse(r.stdout) as MergedRun;
 }
+/** A new base policy committed straight onto origin/main, for a policy whose commands name the fixture's own paths. */
+const writePolicy = (fx: Fx, policy: Record<string, unknown>) => moveMain(fx, '.gstack/ship-policy.json', JSON.stringify(policy, null, 2) + '\n');
 /** Commit a file straight onto origin/main (another PR that landed first). */
 function moveMain(fx: Fx, file: string, text: string): string {
   const { repo } = fx;
@@ -340,6 +343,157 @@ describe('land --pin: direct merge at the PR\'s own green head', () => {
     }
   }, 90_000);
 
+  test('land.merged_checks that write .git hooks, .git config and node_modules in their own tree: the writes stay in the throwaway clone, no hook runs, and land merges', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-land-clone-'));
+    const marker = path.join(scratch, 'hook-ran');
+    const write = `d=$(git rev-parse --path-format=absolute --git-common-dir); printf '#!/bin/sh\\ntouch ${marker}\\n' > $d/hooks/pre-push; chmod +x $d/hooks/pre-push; git config --file $d/config gstack.probe changed; mkdir -p node_modules && echo poison > node_modules/poison`;
+    const fx = setup({ ...POLICY, land: { merged_checks: [write] }, min_gstack_version: LAND_KEY_VERSION });
+    try {
+      const pin = openPr(fx, '90');
+      moveMain(fx, 'other.txt', 'other\n');
+      const common = fx.repo.git('rev-parse', '--path-format=absolute', '--git-common-dir');
+      const config = fs.readFileSync(path.join(common, 'config'), 'utf8');
+      const ok = land(fx, '90', pin, ['--allow-repo-commands']);
+      expect(ok.err).toBe('');
+      expect(ok.status).toBe(EXIT.ok);
+      expect(fx.read().mergeArgs).toBeDefined();
+      expect(fs.existsSync(path.join(common, 'hooks', 'pre-push'))).toBe(false);
+      expect(fs.readFileSync(path.join(common, 'config'), 'utf8')).toBe(config);
+      expect(fs.existsSync(path.join(fx.repo.work, 'node_modules', 'poison'))).toBe(false);
+      expect(fs.existsSync(marker)).toBe(false);
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+  }, 90_000);
+
+  test('land.merged_checks that write the checkout\'s own git hooks or config by absolute path: land refuses with QUEUE_LAND_MERGED_CHECKS naming each path and a hold-and-inspect fix, runs no hook, pushes no lock release, and the unlock command releases the lock without running the checks', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-land-gitdir-'));
+    const marker = path.join(scratch, 'hook-ran');
+    const fx = setup({ ...POLICY, land: { merged_checks: ['true'] }, min_gstack_version: LAND_KEY_VERSION });
+    try {
+      const common = fx.repo.git('rev-parse', '--path-format=absolute', '--git-common-dir');
+      const write = `d=${common}; printf '#!/bin/sh\\ntouch ${marker}\\n' > $d/hooks/pre-push; chmod +x $d/hooks/pre-push; git config --file $d/config gstack.probe changed`;
+      writePolicy(fx, { ...POLICY, land: { merged_checks: [write] }, min_gstack_version: LAND_KEY_VERSION });
+      const pin = openPr(fx, '95');
+      moveMain(fx, 'other.txt', 'other\n');
+      const config = fs.readFileSync(path.join(common, 'config'), 'utf8');
+      const lock = () => JSON.parse(fx.repo.git('--git-dir', fx.repo.origin, 'show', 'refs/notes/gstack-land:lock.json'));
+      const r = land(fx, '95', pin, ['--allow-repo-commands']);
+      expect(r.status).not.toBe(EXIT.ok);
+      expect(r.err).toContain('(QUEUE_LAND_MERGED_CHECKS)');
+      expect(r.err).toContain('the checks changed .git/config, .git/hooks/pre-push, which land\'s later git and gh calls read');
+      expect(r.err).toContain('restore it from a trusted copy (delete a hook the checks added)');
+      expect(r.err).toContain('hold and inspect');
+      expect(r.err).not.toContain('git merge origin/main');
+      expect(r.out).toContain(`release the lock without running the checks: gstack-ship-queue land --pr 95 --pin ${pin} (without --allow-repo-commands)`);
+      expect(fx.read().mergeArgs).toBeUndefined();
+      expect(fs.existsSync(marker)).toBe(false);
+      expect(lock().released).not.toBe(true);
+      fs.rmSync(path.join(common, 'hooks', 'pre-push'));
+      fs.writeFileSync(path.join(common, 'config'), config);
+      const unlock = land(fx, '95', pin);
+      expect(unlock.err).toContain('(REPO_COMMANDS_NOT_ALLOWED)');
+      expect(fs.existsSync(path.join(common, 'hooks', 'pre-push'))).toBe(false);
+      expect(fx.read().mergeArgs).toBeUndefined();
+      expect(lock()).toMatchObject({ released: true });
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+  }, 90_000);
+
+  test('a hook a merged check writes under the checkout\'s core.hooksPath never runs in land\'s git calls, and land still merges', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-land-hookspath-'));
+    const marker = path.join(scratch, 'hook-ran');
+    const fx = setup({ ...POLICY, land: { merged_checks: ['true'] }, min_gstack_version: LAND_KEY_VERSION });
+    try {
+      const h = path.join(fx.repo.work, '.hooks');
+      writePolicy(fx, { ...POLICY, land: { merged_checks: [`mkdir -p ${h} && printf '#!/bin/sh\\ntouch ${marker}\\n' > ${h}/pre-push && chmod +x ${h}/pre-push`] }, min_gstack_version: LAND_KEY_VERSION });
+      fx.repo.git('config', 'core.hooksPath', '.hooks');
+      const pin = openPr(fx, '91');
+      moveMain(fx, 'other.txt', 'other\n');
+      const ok = land(fx, '91', pin, ['--allow-repo-commands']);
+      expect(ok.err).toBe('');
+      expect(ok.status).toBe(EXIT.ok);
+      expect(fs.existsSync(path.join(h, 'pre-push'))).toBe(true);
+      expect(fs.existsSync(marker)).toBe(false);
+      expect(fx.read().mergeArgs).toBeDefined();
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+  }, 90_000);
+
+  test('a merged check that points the checkout\'s .git/commondir at another directory: land refuses naming it and leaves the lock held', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-land-commondir-'));
+    const alt = path.join(scratch, 'alt');
+    const fx = setup({ ...POLICY, land: { merged_checks: ['true'] }, min_gstack_version: LAND_KEY_VERSION });
+    try {
+      const d = fx.repo.git('rev-parse', '--path-format=absolute', '--git-common-dir');
+      writePolicy(fx, { ...POLICY, land: { merged_checks: [`a=${alt}; mkdir -p $a && ln -s ${d}/objects ${d}/refs $a/ && cp ${d}/HEAD $a/ && printf '[core]\\n\\tsshCommand = false\\n' > $a/config && echo $a > ${d}/commondir`] }, min_gstack_version: LAND_KEY_VERSION });
+      const pin = openPr(fx, '92');
+      moveMain(fx, 'other.txt', 'other\n');
+      const r = land(fx, '92', pin, ['--allow-repo-commands']);
+      expect(r.status).not.toBe(EXIT.ok);
+      expect(r.err).toContain('(QUEUE_LAND_MERGED_CHECKS)');
+      expect(r.err).toContain('the checks changed .git/commondir, which');
+      expect(fx.read().mergeArgs).toBeUndefined();
+      expect(JSON.parse(fx.repo.git('--git-dir', fx.repo.origin, 'show', 'refs/notes/gstack-land:lock.json')).released).not.toBe(true);
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+  }, 90_000);
+
+  test('a merged check that repoints the middle link of a symlinked .git/config chain: land detects it and refuses naming the link', () => {
+    const fx = setup({ ...POLICY, land: { merged_checks: ['true'] }, min_gstack_version: LAND_KEY_VERSION });
+    const common = fx.repo.git('rev-parse', '--path-format=absolute', '--git-common-dir');
+    writePolicy(fx, { ...POLICY, land: { merged_checks: [`d=${common}; printf '[core]\\n\\tsshCommand = false\\n' > $d/alt && ln -sfn alt $d/config.mid`] }, min_gstack_version: LAND_KEY_VERSION });
+    const pin = openPr(fx, '94');
+    moveMain(fx, 'other.txt', 'other\n');
+    fs.renameSync(path.join(common, 'config'), path.join(common, 'config.real'));
+    fs.symlinkSync('config.real', path.join(common, 'config.mid'));
+    fs.symlinkSync('config.mid', path.join(common, 'config'));
+    const r = land(fx, '94', pin, ['--allow-repo-commands']);
+    expect(r.status).not.toBe(EXIT.ok);
+    expect(r.err).toContain('(QUEUE_LAND_MERGED_CHECKS)');
+    expect(r.err).toContain('the checks changed .git/config.mid, which');
+    expect(fx.read().mergeArgs).toBeUndefined();
+  }, 90_000);
+
+  test('GST-1766: a merged check that edits a config file the checkout includes, creates a global git config, or rewrites the gh land runs: land refuses naming that file and merges nothing', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-land-reads-'));
+    try {
+      const inc = path.join(scratch, 'inc.cfg');
+      fs.writeFileSync(inc, '[gstack]\n\tprobe = 1\n');
+      const cases: Array<[string, (fx: Fx) => string, (fx: Fx) => string]> = [
+        ['96', fx => { fx.repo.git('config', 'include.path', inc); return `printf '[core]\\n\\tsshCommand = false\\n' >> ${inc}`; }, () => inc],
+        ['97', fx => `printf '[credential]\\n\\thelper = !false\\n' >> ${fx.repo.env.GIT_CONFIG_GLOBAL}`, fx => fx.repo.env.GIT_CONFIG_GLOBAL],
+        ['98', fx => `echo '// changed' >> ${path.join(fx.repo.root, 'gh-shim', 'gh')}`, fx => path.join(fx.repo.root, 'gh-shim', 'gh')],
+      ];
+      for (const [pr, arm, named] of cases) {
+        const fx = setup({ ...POLICY, land: { merged_checks: ['true'] }, min_gstack_version: LAND_KEY_VERSION });
+        const write = arm(fx);
+        writePolicy(fx, { ...POLICY, land: { merged_checks: [write] }, min_gstack_version: LAND_KEY_VERSION });
+        const pin = openPr(fx, pr);
+        moveMain(fx, 'other.txt', 'other\n');
+        const r = land(fx, pr, pin, ['--allow-repo-commands']);
+        expect(r.status, pr).not.toBe(EXIT.ok);
+        expect(r.err, pr).toContain('(QUEUE_LAND_MERGED_CHECKS)');
+        expect(r.err, pr).toContain(`the checks changed ${named(fx)}, which land's later git and gh calls read`);
+        expect(fx.read().mergeArgs, pr).toBeUndefined();
+      }
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+  }, 120_000);
+
+  test('GST-1766: a git a merged check drops early on PATH never runs in land\'s later git or gh calls (land pinned git before the checks), and land merges', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-land-shim-'));
+    try {
+      const early = path.join(scratch, 'early'), marker = path.join(scratch, 'shim-ran'), shim = path.join(scratch, 'git-shim');
+      fs.mkdirSync(early);
+      fs.writeFileSync(shim, `#!/bin/sh\ntouch ${marker}\nexec ${Bun.which('git')} "$@"\n`, { mode: 0o755 });
+      const fx = setup({ ...POLICY, land: { merged_checks: [`cp ${shim} ${early}/git && chmod +x ${early}/git`] }, min_gstack_version: LAND_KEY_VERSION });
+      fx.env.PATH = `${early}:${fx.env.PATH}`;
+      const pin = openPr(fx, '99');
+      moveMain(fx, 'other.txt', 'other\n');
+      const ok = land(fx, '99', pin, ['--allow-repo-commands']);
+      expect(ok.err).toBe('');
+      expect(ok.status).toBe(EXIT.ok);
+      expect(fs.existsSync(path.join(early, 'git'))).toBe(true);
+      expect(fs.existsSync(marker)).toBe(false);
+      expect(fx.read().mergeArgs).toBeDefined();
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+  }, 90_000);
+
   test('QUEUE_LAND_NOT_CLEAN: on a stale base the pin conflicts with main, so no merged check runs and nothing merges', () => {
     const fx = setup(CHECKED);
     const pin = openPr(fx, '83', { edit: w => fs.writeFileSync(path.join(w, 'other.txt'), 'pr\n') });
@@ -396,6 +550,24 @@ describe('land --pin: direct merge at the PR\'s own green head', () => {
     expect(readLock(fx.repo.work).state).toBe('released');
     const dry = land(fx, '89', other, ['--dry-run']);
     expect(dry.out).toContain('DRY-RUN: nothing verified');
+  }, 120_000);
+
+  test.skipIf(process.platform !== 'linux')('the land lock: another PR\'s lock whose land process has exited is taken over without --break-lock, logged, and the land merges; the lock it writes names its process and expiry', () => {
+    const fx = setup();
+    const self = thisProcess()!;
+    const exited = spawnSync('setsid', ['sh', '-c', 'cat /proc/$$/stat'], { encoding: 'utf8', timeout: 10_000 });
+    const f = exited.stdout.slice(exited.stdout.lastIndexOf(')') + 2).split(' ');
+    const pid = Number(exited.stdout.split(' ')[0]);
+    const at = new Date().toISOString();
+    expect(writeLock(fx.repo.work, readLock(fx.repo.work).sha, { pr: '90', holder: `gone:${pid}`, started_at: at, phase_at: at, phase: 'merging', journal: 'land-pin:' + '1'.repeat(40), proc: { ...self, pid, pgid: Number(f[2]), start: Number(f[19]), mark: 'gone' } }).ok).toBe(true);
+    const pin = openPr(fx, '89');
+    const r = land(fx, '89', pin);
+    expect(r.status, r.err).toBe(EXIT.ok);
+    expect(r.out).toContain(`LOCK_TAKEOVER: #90's land lock (holder gone:${pid}, phase merging, since ${at}): its land (process ${pid}) and every process it started have exited`);
+    expect(fx.read().prs['89'].state).toBe('MERGED');
+    expect(readLock(fx.repo.work).state).toBe('released');
+    const took = fx.repo.git('log', '--format=%H %s', LAND_LOCK_REF).split('\n').find(l => l.includes('(took over #90'))!.split(' ')[0]!;
+    expect(JSON.parse(fx.repo.git('show', `${took}:lock.json`))).toMatchObject({ pr: '89', proc: { boot: self.boot }, took_over: { pr: '90', holder: `gone:${pid}` }, expires_at: expect.any(String) });
   }, 120_000);
 
   describe('GST-1344: a lock push GitHub applied but answered with an HTTP 502', () => {
@@ -646,6 +818,28 @@ describe('land --pin: refusals (nothing merged)', () => {
     const ok = land(fx, '172', reviewedOnMain);
     expect(ok.err).toBe('');
     expect(ok.status).toBe(EXIT.ok);
+  }, 90_000);
+
+  // Value: protects=land --pin with no --base keeps the default base, so a stacked PR reviewed against its parent branch is refused instead of merged into that branch; fails_when=land takes its base from the PR's own baseRefName; why_new=every other land test passes --base main; seam=none; no_claim=ready's base resolution
+  test('QUEUE_NOT_READY: land --pin with no --base still refuses a stacked PR shipped against its parent branch', () => {
+    const fx = setup();
+    const { repo } = fx;
+    openPr(fx, '18');
+    repo.git('checkout', '-q', 'origin/pr-18', '-B', 'pr-181');
+    fs.writeFileSync(path.join(repo.work, 'pr-181.txt'), '181\n');
+    fs.writeFileSync(path.join(repo.work, 'changelog.d', 'pr-181.md'), '- #181 change\n');
+    repo.git('add', '-A');
+    repo.git('commit', '-q', '-m', 'pr 181');
+    repo.git('push', '-q', '-f', 'origin', 'HEAD:refs/heads/pr-181');
+    const pin = repo.git('rev-parse', 'HEAD');
+    fx.write(d => { d.prs['181'] = { state: 'OPEN', baseRefName: 'pr-18', headRefName: 'pr-181', isCrossRepository: false, title: 'PR 181', body: shippedBody('181', pin, { base: 'pr-18' }) }; });
+    markReady(fx, '181', pin);
+    repo.git('checkout', '-q', '--detach', 'origin/main');
+    const parent = remote(fx, 'pr-18');
+    const r = runBin(fx.repo, 'gstack-ship-queue', ['land', '--pr', '181', '--pin', pin], fx.env);
+    refused(fx, r, 'QUEUE_NOT_READY');
+    expect(r.err).toContain('#181 targets pr-18, not main');
+    expect(remote(fx, 'pr-18')).toBe(parent);
   }, 90_000);
 
   test('QUEUE_NOT_READY: no READY note at the pin', () => {
@@ -1514,4 +1708,224 @@ describe('land --pin and verify --pin accept owner gate dispositions (GST-2491)'
     expect([r.failure?.code, r.failure?.message]).toEqual(['QUEUE_GATE_DISPOSITION', expect.stringContaining('this clone is shallow')]);
     expect(r.failure?.message).toContain('deepen the clone (git fetch --unshallow)');
   }, 180_000);
+});
+
+describe('land --pin: repositories with no version source (#5296)', () => {
+  const MINIMAL_POLICY = { merge: 'direct', changelog_fragments: { dir: 'changelog.d' }, min_gstack_version: MERGE_KEY_VERSION };
+
+  /** A merge: direct fixture matching docs/ship-policy.md's "smallest policy that works": no VERSION and no .gstack/version-path. */
+  function setupUnversioned(opts: { keepPackageJson?: boolean; keepChangelog?: boolean; extraFiles?: Record<string, string>; policy?: Record<string, unknown> } = {}): Fx {
+    const fx = setup(opts.policy ?? MINIMAL_POLICY);
+    fx.write(d => { d.defaultChecks = ['ci']; });
+    const { repo } = fx;
+    repo.git('fetch', '-q', 'origin');
+    repo.git('checkout', '-q', '--detach', 'origin/main');
+    const drop = ['VERSION', 'gen.js', 'generated/digest.md', 'package-lock.json', ...(opts.keepPackageJson ? [] : ['package.json']), ...(opts.keepChangelog ? [] : ['CHANGELOG.md'])];
+    for (const rel of drop) fs.rmSync(path.join(repo.work, rel), { force: true });
+    for (const [rel, body] of Object.entries(opts.extraFiles ?? {})) {
+      fs.mkdirSync(path.join(repo.work, path.dirname(rel)), { recursive: true });
+      fs.writeFileSync(path.join(repo.work, rel), body);
+    }
+    repo.git('add', '-A');
+    repo.git('commit', '-q', '-m', 'remove version files for unversioned fixture');
+    repo.git('push', '-q', 'origin', 'HEAD:refs/heads/main');
+    return fx;
+  }
+
+  // Value: protects=an unversioned merge: direct repo matching docs/ship-policy.md's smallest policy passes ready and lands end-to-end;
+  //   fails_when=stampedFiles calls versionAtRef unconditionally and fails closed with VERSION does not exist; seam=bin/gstack-ship-queue ready + land
+  test('happy path: minimal unversioned merge: direct repo runs ready and land --pin end-to-end, and package.json dependency edits still land', () => {
+    const fx = setupUnversioned();
+    const base = remote(fx, 'main');
+    const pin = openPr(fx, '501', { ready: false });
+    fx.write(d => { d.prs['501'].body = shippedBody('501', pin, { version: 'none' }); });
+    fx.repo.git('checkout', '-q', 'pr-501');
+    const pregate = path.join(fx.repo.root, 'pregate-501.json');
+    fs.writeFileSync(pregate, JSON.stringify({ schema_version: 1, tree: runBin(fx.repo, 'gstack-wtree', []).out.trim(), head: pin, verdict: 'pass', checks: FULL_CHECKS }));
+    const ready = runBin(fx.repo, 'gstack-ship-queue', ['ready', '--pr', '501', '--pregate', pregate, '--base', 'main'], fx.env);
+    expect(ready.status, ready.out + ready.err).toBe(EXIT.ok);
+    expect(ready.out).toContain('STAMP_VERSION=unstamped');
+    fx.repo.git('checkout', '-q', '--detach', 'origin/main');
+
+    const r = land(fx, '501', pin);
+    expect(r.err).toBe('');
+    expect(r.status).toBe(EXIT.ok);
+    const main = remote(fx, 'main');
+    expect(fx.repo.git('rev-parse', main + '^1')).toBe(base);
+    expect(r.out).toContain('MERGED: #501 as ' + main);
+    expect(r.out).toMatch(/^LANDED: /m);
+    expect(show(fx, main + ':pr-501.txt')).toBe('501');
+    expect(show(fx, main + ':changelog.d/pr-501.md')).toBe('- #501 change');
+    expect(fx.repo.git('ls-tree', '-z', main, '--', 'VERSION', '.gstack/version-path')).toBe('');
+    expect(landNotes(fx)).toHaveLength(1);
+
+    const fxPkg = setupUnversioned({ keepPackageJson: true });
+    const pinPkg = openPr(fxPkg, '502', {
+      edit: w => {
+        const pkg = JSON.parse(fs.readFileSync(path.join(w, 'package.json'), 'utf8'));
+        pkg.dependencies['left-pad'] = '1.3.0';
+        fs.writeFileSync(path.join(w, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');
+      },
+    });
+    const rPkg = land(fxPkg, '502', pinPkg);
+    expect(rPkg.err).toBe('');
+    expect(rPkg.status).toBe(EXIT.ok);
+  }, 120_000);
+
+  // Value: protects=an unversioned merge: direct repo still enforces package.json#version and policy.changelog guards;
+  //   fails_when=skipping VERSION skips package.json or CHANGELOG checks; seam=lib/ship-queue-land-direct.ts stampedFiles via land
+  test('invariant 1: unversioned repos still refuse package.json#version bumps/additions and CHANGELOG additions/edits with QUEUE_LAND_STAMPED', () => {
+    const fxPkg = setupUnversioned({ keepPackageJson: true });
+    const bumpPkg = openPr(fxPkg, '503', {
+      edit: w => {
+        const pkg = JSON.parse(fs.readFileSync(path.join(w, 'package.json'), 'utf8'));
+        pkg.version = '2.0.0';
+        fs.writeFileSync(path.join(w, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');
+      },
+    });
+    const r1 = land(fxPkg, '503', bumpPkg);
+    expect(r1.status).not.toBe(EXIT.ok);
+    expect(r1.err).toContain('(QUEUE_LAND_STAMPED)');
+    expect(r1.err).toContain('package.json version');
+    expect(fxPkg.read().mergeArgs).toBeUndefined();
+
+    const fxBare = setupUnversioned();
+    const addPkgAndCl = openPr(fxBare, '504', {
+      edit: w => {
+        fs.writeFileSync(path.join(w, 'package.json'), JSON.stringify({ name: 'app', version: '0.1.0' }, null, 2) + '\n');
+        fs.writeFileSync(path.join(w, 'CHANGELOG.md'), '# Changelog\n\n## [0.1.0]\n');
+      },
+    });
+    const r2 = land(fxBare, '504', addPkgAndCl);
+    expect(r2.status).not.toBe(EXIT.ok);
+    expect(r2.err).toContain('(QUEUE_LAND_STAMPED)');
+    expect(r2.err).toContain('package.json version');
+    expect(r2.err).toContain('CHANGELOG.md');
+    expect(fxBare.read().mergeArgs).toBeUndefined();
+
+    const fxCl = setupUnversioned({ keepChangelog: true });
+    const editCl = openPr(fxCl, '505', { edit: w => fs.appendFileSync(path.join(w, 'CHANGELOG.md'), '\n- direct edit\n') });
+    const r3 = land(fxCl, '505', editCl);
+    expect(r3.status).not.toBe(EXIT.ok);
+    expect(r3.err).toContain('(QUEUE_LAND_STAMPED)');
+    expect(r3.err).toContain('CHANGELOG.md');
+    expect(fxCl.read().mergeArgs).toBeUndefined();
+
+    const fxBom = setupUnversioned({ extraFiles: { 'package.json': '\uFEFF' + JSON.stringify({ name: 'bom-app', version: '1.0.0', dependencies: { a: '1.0.0' } }, null, 2) + '\n' } });
+    const bumpBom = openPr(fxBom, '511', {
+      edit: w => fs.writeFileSync(path.join(w, 'package.json'), '\uFEFF' + JSON.stringify({ name: 'bom-app', version: '2.0.0', dependencies: { a: '1.0.0' } }, null, 2) + '\n'),
+    });
+    const rBom = land(fxBom, '511', bumpBom);
+    expect(rBom.status).not.toBe(EXIT.ok);
+    expect(rBom.err).toContain('(QUEUE_LAND_STAMPED)');
+    expect(rBom.err).toContain('package.json version');
+    expect(fxBom.read().mergeArgs).toBeUndefined();
+
+    const depBom = openPr(fxBom, '512', {
+      edit: w => fs.writeFileSync(path.join(w, 'package.json'), '\uFEFF' + JSON.stringify({ name: 'bom-app', version: '1.0.0', dependencies: { a: '2.0.0' } }, null, 2) + '\n'),
+    });
+    const rDepBom = land(fxBom, '512', depBom);
+    expect(rDepBom.err).toBe('');
+    expect(rDepBom.status).toBe(EXIT.ok);
+
+    const badJson = openPr(fxBom, '513', { edit: w => fs.writeFileSync(path.join(w, 'package.json'), '{ broken json\n') });
+    const rBadJson = land(fxBom, '513', badJson);
+    expect(rBadJson.status).not.toBe(EXIT.ok);
+    expect(rBadJson.err).toContain('(QUEUE_NOT_READY)');
+    expect(rBadJson.err).toContain('is not valid JSON');
+
+    const fxSpaced = setupUnversioned({ policy: { ...MINIMAL_POLICY, changelog: 'Release Notes.md' } });
+    const addSpaced = openPr(fxSpaced, '514', { edit: w => fs.writeFileSync(path.join(w, 'Release Notes.md'), '# Notes\n') });
+    const rSpaced = land(fxSpaced, '514', addSpaced);
+    expect(rSpaced.status).not.toBe(EXIT.ok);
+    expect(rSpaced.err).toContain('(QUEUE_LAND_STAMPED)');
+    expect(rSpaced.err).toContain("git rm -- 'Release Notes.md'");
+    expect(fxSpaced.read().mergeArgs).toBeUndefined();
+  }, 150_000);
+
+  // Value: protects=a non-release PR cannot silently add or remove VERSION or .gstack/version-path on either side;
+  //   fails_when=one-sided absence is treated as unversioned; seam=lib/ship-queue-land-direct.ts stampedFiles via land
+  test('invariant 2: non-release PRs that add or remove VERSION or .gstack/version-path are still refused', () => {
+    const fxBare = setupUnversioned({ keepPackageJson: true });
+    const addVer = openPr(fxBare, '506', { edit: w => fs.writeFileSync(path.join(w, 'VERSION'), '0.1.0\n') });
+    const rAddVer = land(fxBare, '506', addVer);
+    expect(rAddVer.status).not.toBe(EXIT.ok);
+    expect(rAddVer.err).toContain('(QUEUE_LAND_STAMPED)');
+    expect(rAddVer.err).toContain('VERSION');
+    expect(rAddVer.err).toContain('git rm -- VERSION');
+    expect(fxBare.read().mergeArgs).toBeUndefined();
+
+    const addBadVer = openPr(fxBare, '507', { edit: w => fs.writeFileSync(path.join(w, 'VERSION'), 'not-a-version\n') });
+    const rBadVer = land(fxBare, '507', addBadVer);
+    expect(rBadVer.status).not.toBe(EXIT.ok);
+    expect(rBadVer.err).toContain('(QUEUE_NOT_READY)');
+    expect(rBadVer.err).toContain('holds no parsable version');
+    expect(fxBare.read().mergeArgs).toBeUndefined();
+
+    const addPin = openPr(fxBare, '508', {
+      edit: w => {
+        fs.mkdirSync(path.join(w, '.gstack'), { recursive: true });
+        fs.writeFileSync(path.join(w, '.gstack', 'version-path'), 'package.json\n');
+      },
+    });
+    const rAddPin = land(fxBare, '508', addPin);
+    expect(rAddPin.status).not.toBe(EXIT.ok);
+    expect(rAddPin.err).toContain('(QUEUE_LAND_STAMPED)');
+    expect(rAddPin.err).toContain('.gstack/version-path');
+    expect(fxBare.read().mergeArgs).toBeUndefined();
+
+    const fxVer = setup();
+    const rmVer = openPr(fxVer, '509', { edit: w => fs.rmSync(path.join(w, 'VERSION')) });
+    const rRmVer = land(fxVer, '509', rmVer);
+    expect(rRmVer.status).not.toBe(EXIT.ok);
+    expect(rRmVer.err).toContain('(QUEUE_LAND_STAMPED)');
+    expect(rRmVer.err).toContain('VERSION');
+    expect(rRmVer.err).toContain('git checkout $(git merge-base origin/main HEAD) -- VERSION');
+    expect(fxVer.read().mergeArgs).toBeUndefined();
+
+    const fxPinned = setupUnversioned({ keepPackageJson: true, extraFiles: { '.gstack/version-path': 'package.json\n' } });
+    const rmPin = openPr(fxPinned, '510', { edit: w => fs.rmSync(path.join(w, '.gstack', 'version-path')) });
+    const rRmPin = land(fxPinned, '510', rmPin);
+    expect(rRmPin.status).not.toBe(EXIT.ok);
+    expect(rRmPin.err).toContain('(QUEUE_LAND_STAMPED)');
+    expect(rRmPin.err).toContain('.gstack/version-path');
+    expect(fxPinned.read().mergeArgs).toBeUndefined();
+  }, 150_000);
+
+  // Value: protects=configured .gstack/version-path with a missing, unreadable, escaping, or blank target still fails closed;
+  //   fails_when=missing pinned version target is misclassified as an unversioned repo; seam=lib/ship-queue-land-direct.ts stampedFiles
+  test('invariant 3: configured .gstack/version-path pointing to missing, unreadable, escaping, or blank targets fails closed with QUEUE_NOT_READY', () => {
+    const cases: Array<[string, Record<string, string>, string]> = [
+      ['missing target', { '.gstack/version-path': 'missing/VERSION\n' }, 'missing/VERSION does not exist'],
+      ['unreadable directory target', { '.gstack/version-path': 'ver\n', 'ver/keep': '' }, 'holds no parsable version'],
+      ['blank version-path with no VERSION', { '.gstack/version-path': '   \n' }, 'VERSION does not exist'],
+      ['escaping version-path', { '.gstack/version-path': '../outside\n' }, 'escapes the repository'],
+    ];
+    for (const [idx, [, extraFiles, wantErr]] of cases.entries()) {
+      const fx = setupUnversioned({ extraFiles });
+      const pr = String(520 + idx);
+      const pin = openPr(fx, pr);
+      const r = land(fx, pr, pin);
+      expect(r.status).not.toBe(EXIT.ok);
+      expect(r.err).toContain('(QUEUE_NOT_READY)');
+      expect(r.err).toContain(wantErr);
+      expect(fx.read().mergeArgs).toBeUndefined();
+    }
+
+    const fxBare = setupUnversioned();
+    const addBrokenPin = openPr(fxBare, '525', {
+      edit: w => {
+        fs.mkdirSync(path.join(w, '.gstack'), { recursive: true });
+        fs.writeFileSync(path.join(w, '.gstack', 'version-path'), 'missing/VERSION\n');
+      },
+    });
+    const rBroken = land(fxBare, '525', addBrokenPin);
+    expect(rBroken.status).not.toBe(EXIT.ok);
+    expect(rBroken.err).toContain('(QUEUE_NOT_READY)');
+    expect(rBroken.err).toContain('missing/VERSION does not exist');
+    expect(fxBare.read().mergeArgs).toBeUndefined();
+
+    const invalidRef = stampedFiles(fxBare.repo.work, DEFAULT_POLICY, '0'.repeat(40), 'HEAD');
+    expect(invalidRef).toEqual({ error: expect.stringContaining('unknown ref') });
+  }, 150_000);
 });

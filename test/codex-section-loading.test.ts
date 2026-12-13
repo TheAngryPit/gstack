@@ -49,7 +49,7 @@ test('generated Codex setup and execution preserve native capabilities without C
   expect(spec).toContain('native Codex worker');
   expect(spec).toContain('Include the full coordinator contract above verbatim in the worker prompt');
   expect(spec).not.toContain('Then fall back to current dir');
-  const review=readFileSync(join(skills,'gstack-review','sections','adversarial.md'),'utf8');
+  const review=readFileSync(join(skills,'gstack-review','sections','edge-case-audit.md'),'utf8');
   expect(review).toContain('fork_turns: "none"');
   for(const content of [mcp,transcript,spec,review]) {
     expect(content).not.toContain('claude -p');
@@ -94,5 +94,5 @@ test('all carved Codex skills emit manifest assets; another host still receives 
   expect(ship).toContain('**STOP.**');
   expect(ship).toContain('`sections/tests.md` relative to the installed `gstack-ship`');
   const actual=SECTION({skillName:'office-hours',tmplPath:join(root,'office-hours','SKILL.md.tmpl'),host:'factory',paths:HOST_PATHS.factory},['design-and-handoff']);
-  expect(actual).toBe('> **STOP.** Before writing the design doc and running the tiered relationship handoff (Phases 5-6, after the conversation and alternatives are done), Read `sections/design-and-handoff.md` relative to the installed `gstack-office-hours` SKILL.md directory and execute it\n> in full. Do not work from memory — that section is the source of truth for this step.');
+  expect(actual).toBe('> **STOP.** Before Phases 4.5–6 (Design Doc & Closing), Read `sections/design-and-handoff.md` relative to the installed `gstack-office-hours` SKILL.md directory and execute it\n> in full. Do not work from memory — that section is the source of truth for this step.');
 });

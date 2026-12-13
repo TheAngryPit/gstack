@@ -9,13 +9,14 @@
  * Used by skill:check and CI freshness checks.
  */
 
-import { discoverTemplates, discoverSectionTemplates, includesSkill, AUTOPLAN_SIBLING_METHODOLOGIES } from './discover-skills';
+import { discoverTemplates, discoverSectionTemplates, includesSkill, AUTOPLAN_SIBLING_METHODOLOGIES, PREFIXED_SKILLS } from './discover-skills';
 import { externalSkillName, extractNameAndDescription } from './external-skill-names';
 export { extractNameAndDescription } from './external-skill-names';
 import { generateLlmsTxt } from './gen-llms-txt';
 import { generateAgentsDigest, DIGEST_RELPATH, DIGEST_BYTE_BUDGET } from './gen-agents-digest';
 import { DOCTOR_COMPONENTS_RELPATH } from './gen-doctor-components';
 import { renderDoctorComponentsSh } from '../lib/doctor-components';
+import { DEFAULT_DOC_REL_PATH as CONTEXT_BILL_RELPATH, generateContextBillDoc } from '../lib/context-bill';
 import { generateDesignChecklistMd } from './resolvers/design-checklist';
 import { DOM_DUMP_SCRIPT, DOM_DUMP_FILE } from '../lib/dom-dump-script';
 import * as fs from 'fs';
@@ -26,12 +27,14 @@ import { RESOLVERS } from './resolvers/index';
 import { applySectionGuards, rewriteCarvedSectionRefs, SKILL_BYTE_CEILING, usesLazySections } from './resolvers/sections';
 import { ModuleError, excludedSkillDirs, selectModules } from './modules';
 import type { ModuleFilter } from './resolvers/types';
-import { insertRuntimePreludes } from './resolvers/runtime-root';
+import { insertRuntimePreludes, PRELUDE_BYTE_BUDGET } from './resolvers/runtime-root';
 import { adaptNativeTemplate } from './resolvers/native-template';
-import { generateSharedPreambleFile, hoistsPreamble, SHARED_PREAMBLE_FILE } from './resolvers/preamble-hoist';
+import { generateFullPreambleReference, generateSharedPreambleFile, hoistsPreamble, isLeanPreamble, SHARED_PREAMBLE_FILE } from './resolvers/preamble-hoist';
+import { FULL_PREAMBLE_REFERENCE_PATH, HOT_PATH_GEMINI_OVERLAY_MAX_BYTES, HOT_PATH_PREAMBLE_MAX_BYTES, shouldAppendHotPathOverlay } from './resolvers/preamble/generate-hot-path-stub';
+import { OPT_IN_MANIFEST_FILE, renderOptInManifestJson } from '../lib/skill-packs';
 import { addLoadGrant } from './resolvers/load-injection';
 import { extractVoiceTriggers } from './resolvers/voice-triggers';
-import { cutWords, frontmatterList, triggerList, triggerSentence, withTriggerLead } from '../lib/skill-triggers';
+import { boundarySentence, cutWords, frontmatterList, hasBoundaryClause, triggerList, triggerSentence, withTriggerLead } from '../lib/skill-triggers';
 import { ALL_HOST_NAMES, resolveHostArg, getHostConfig } from '../hosts/index';
 import type { HostConfig } from './host-config';
 import { loadCodexBrain } from '../lib/gbrain-codex-binding';
@@ -57,6 +60,8 @@ export interface GenerationOptions {
   model?: Model | null;
   /** Optional model overlay for Codex alone when rendering multiple hosts. */
   codexModel?: Model | null;
+  /** True when --model came from an implicit setup fallback rather than a user pin. */
+  implicitModel?: boolean;
   catalogMode?: 'trim' | 'full';
   explainLevel?: 'default' | 'terse';
   respectDetection?: boolean;
@@ -64,27 +69,34 @@ export interface GenerationOptions {
   gbrainDetected?: boolean;
   log?: (message: string) => void;
   planMode?: boolean;
+  operationalLearnings?: boolean;
   /** Module loadout (scripts/modules.ts selectModules); null/undefined = `full`. */
   modules?: ModuleFilter | null;
+  /** Explicit --link-root path (final serving root for swap-in renders, never a scratch --out-dir). */
+  explicitLinkRoot?: string | null;
 }
 
 interface RenderOptions {
   outputRoot: string;
   contentLinkRoot: string | null;
+  explicitLinkRoot: string | null;
   installRoot: string | null;
   disabledSkills: string[];
   model: Model | null;
   codexModel: Model | null;
+  implicitModel: boolean;
   catalogMode: 'trim' | 'full';
   explainLevel: 'default' | 'terse';
   gbrainDetected: boolean;
   planMode: boolean;
+  operationalLearnings: boolean;
   modules: ModuleFilter | null;
+  forceInlineSections?: boolean;
 }
 
 export interface GeneratedArtifact {
   relativePath: string;
-  kind: 'skill' | 'section' | 'preamble' | 'metadata' | 'openclaw' | 'index' | 'digest' | 'doctor-components' | 'asset';
+  kind: 'skill' | 'section' | 'preamble' | 'metadata' | 'openclaw' | 'index' | 'digest' | 'doctor-components' | 'context-bill' | 'asset';
   host?: Host;
 }
 
@@ -144,7 +156,7 @@ function parseGenerationArgs(args: string[]): GenerationOptions {
   const modelValue = value('--model');
   const model = modelValue === undefined ? null : resolveModel(modelValue);
   if (modelValue !== undefined && !model) {
-    throw new Error(`Unknown model: ${modelValue}. Use ${ALL_MODEL_NAMES.join(', ')}, or a family variant (e.g., claude-opus-4-7, gpt-5.4-mini, o3).`);
+    throw new Error(`Unknown model: ${modelValue}. Use ${ALL_MODEL_NAMES.join(', ')}, or a family variant (e.g., claude-opus-5-5, gpt-6.3-astra, o3).`);
   }
   const catalogMode = value('--catalog-mode') ?? 'trim';
   if (catalogMode !== 'trim' && catalogMode !== 'full') {
@@ -159,6 +171,11 @@ function parseGenerationArgs(args: string[]): GenerationOptions {
     throw new Error(`Unknown plan mode: ${planModeValue}. Use 'on' or 'off'.`);
   }
   const planMode = planModeValue === 'off' ? false : true;
+  const opLearnValue = value('--operational-learnings');
+  if (opLearnValue !== undefined && opLearnValue !== 'on' && opLearnValue !== 'off') {
+    throw new Error(`Unknown operational learnings mode: ${opLearnValue}. Use 'on' or 'off'.`);
+  }
+  const operationalLearnings = opLearnValue === 'off' ? false : true;
   const outDir = value('--out-dir');
   const linkRoot = value('--link-root');
   const disabledValue = value('--disabled-skills');
@@ -167,7 +184,7 @@ function parseGenerationArgs(args: string[]): GenerationOptions {
   if (badDisabled) throw new Error(`--disabled-skills takes skill names (got ${JSON.stringify(badDisabled)})`);
   const modules = selectModules({ loadout: value('--loadout'), modules: value('--modules') });
   if (modules && (outDir === undefined || path.resolve(outDir) === ROOT)) {
-    throw new ModuleError('MODULE_SPEC_INVALID', `--${value('--modules') === undefined ? 'loadout' : 'modules'} with exclusions needs an --out-dir outside the checkout root; the committed tree is always the full render`, 'bin/gstack-modules render --host <host> --modules <spec> --out-dir <dir>');
+    throw new ModuleError('MODULE_SPEC_INVALID', `--${value('--modules') === undefined ? 'loadout' : 'modules'} with a non-default loadout needs an --out-dir outside the checkout root; the committed tree is always the default lean render`, 'bin/gstack-modules render --host <host> --modules <spec> --out-dir <dir>');
   }
   const installRoot = value('--install-root');
   if (installRoot !== undefined && !INSTALL_ROOT_PATTERN.test(installRoot)) {
@@ -176,12 +193,13 @@ function parseGenerationArgs(args: string[]): GenerationOptions {
   // Swap-in callers use --link-root for the FINAL serving path (#2692).
   // Direct --out-dir callers retain their existing links into the render.
   return {
-    host, model, catalogMode, explainLevel, planMode,
+    host, model, implicitModel: args.includes('--implicit-model'), catalogMode, explainLevel, planMode, operationalLearnings,
     dryRun: args.includes('--dry-run'),
     respectDetection: args.includes('--respect-detection'),
     outputRoot: outDir === undefined ? ROOT : path.resolve(outDir),
     contentLinkRoot: linkRoot !== undefined ? path.resolve(linkRoot)
       : outDir !== undefined ? path.resolve(outDir) : null,
+    explicitLinkRoot: linkRoot !== undefined ? path.resolve(linkRoot) : null,
     installRoot: installRoot ?? null,
     disabledSkills,
     modules,
@@ -211,8 +229,14 @@ function rewriteInstallRoot(content: string, hostConfig: HostConfig, installRoot
   if (!installRoot) return content;
   const root = installRoot.replace(/\/+$/, '');
   const defaults = hostConfig.usesEnvVars
-    ? [`$HOME/${hostConfig.globalRoot}`, `~/${hostConfig.globalRoot}`]
-    : ['$HOME/.claude/skills/gstack', '~/.claude/skills/gstack'];
+    ? [
+        `\${HOME}/${hostConfig.globalRoot}`,
+        `$HOME/${hostConfig.globalRoot}`,
+        `~/${hostConfig.globalRoot}`,
+        '${HOME}/.claude/skills/gstack',
+        '$HOME/.claude/skills/gstack',
+      ]
+    : ['${HOME}/.claude/skills/gstack', '$HOME/.claude/skills/gstack', '~/.claude/skills/gstack'];
   return defaults.reduce((text, from) => text.split(from).join(root), content);
 }
 
@@ -237,14 +261,27 @@ function omitDisabledSkills(content: string, disabled: string[]): string {
   return routed.replace('\n## Route first\n', `\n## Route first\n\nDisabled on this install (never invoke or suggest them): ${names}.\n`);
 }
 
-/** Repoint only Claude section links, retaining global bin/browse/doc paths. */
-function rewriteSectionBase(content: string, linkRoot: string | null): string {
-  if (!linkRoot) return content;
-  // Callback replacement preserves literal $ sequences in configured paths.
-  return content.replace(
-    /~\/\.claude\/skills\/gstack\/([^\s)`"'*]+\/sections\/)/g,
-    (_m, p1: string) => `${linkRoot}/${p1}`,
-  );
+/** Repoint Claude section links (and full-preamble reference links when stripped under an explicit --link-root), retaining global bin/browse/doc paths. */
+function rewriteSectionBase(
+  content: string,
+  linkRoot: string | null,
+  preambleRefLinkRoot: string | null = null,
+): string {
+  let out = content;
+  if (linkRoot) {
+    // Callback replacement preserves literal $ sequences in configured paths.
+    out = out.replace(
+      /~\/\.claude\/skills\/gstack\/([^\s)`"'*]+\/sections\/)/g,
+      (_m, p1: string) => `${linkRoot}/${p1}`,
+    );
+  }
+  if (preambleRefLinkRoot) {
+    out = out.replace(
+      /~\/\.claude\/skills\/gstack\/(references\/preamble-full\.md)/g,
+      (_m, p1: string) => `${preambleRefLinkRoot}/${p1}`,
+    );
+  }
+  return out;
 }
 
 // HostPaths, HOST_PATHS, and TemplateContext imported from ./resolvers/types (line 7-8)
@@ -378,17 +415,29 @@ export function splitCatalogDescription(description: string): CatalogParts {
   return { lead, routingProse, voiceLine, hasGstackTag };
 }
 
-/** The when-to-use clause gets at most this many chars, and the whole trimmed description at most CATALOG_DESCRIPTION_MAX (test/catalog-budget.test.ts caps name + description at 260 bytes). */
+/** The when-to-use clause gets at most this many chars, and the whole trimmed description at most CATALOG_DESCRIPTION_MAX (test/catalog-budget.test.ts caps description at 160 chars and name + description at 260 bytes). */
 const CATALOG_WHEN_MAX = 64;
-const CATALOG_DESCRIPTION_MAX = 230;
+const CATALOG_DESCRIPTION_MAX = 160;
 
-/** Build the catalog-trimmed `description:` block: the lead, then the when-to-use clause when it fits and adds something. */
+/** Build the catalog-trimmed `description:` block: the lead, a short scope/negative-trigger boundary when it fits without starving triggers, then the when-to-use clause. */
 export function buildTrimmedDescription(parts: CatalogParts, triggers: string[] = []): string {
-  const lead = parts.lead.trim();
+  const originalLead = parts.lead.trim();
+  let lead = originalLead;
   const suffix = parts.hasGstackTag ? ' (gstack)' : '';
+  const sentence = triggerSentence(`${originalLead} ${parts.routingProse}`);
+  const extraTriggerSentence = sentence && sentence !== originalLead ? sentence : '';
+  if (!hasBoundaryClause(lead)) {
+    const boundary = boundarySentence(parts.routingProse);
+    if (boundary && boundary !== lead) {
+      const combined = `${lead} ${boundary}`;
+      const firstTrigger = triggers.length ? triggerList(triggers.slice(0, 1), CATALOG_WHEN_MAX) : '';
+      const minWhenRoom = firstTrigger ? Math.max(20, firstTrigger.length) : (extraTriggerSentence ? 20 : 0);
+      const rem = CATALOG_DESCRIPTION_MAX - combined.length - suffix.length - (minWhenRoom > 0 ? 1 : 0);
+      if (rem >= minWhenRoom) lead = combined;
+    }
+  }
   const room = Math.min(CATALOG_WHEN_MAX, CATALOG_DESCRIPTION_MAX - lead.length - suffix.length - 1);
-  const sentence = triggerSentence(`${lead} ${parts.routingProse}`);
-  const when = room < 24 ? '' : triggerList(triggers, room) || (sentence && sentence !== lead ? cutWords(sentence, room) : '');
+  const when = room < 20 ? '' : triggerList(triggers, room) || (extraTriggerSentence ? cutWords(extraTriggerSentence, room) : '');
   return when ? `${lead} ${when}${suffix}` : `${lead}${suffix}`;
 }
 
@@ -649,6 +698,28 @@ const GENERATED_HEADER = `<!-- AUTO-GENERATED from {{SOURCE}} — do not edit di
  * identical per-host treatment — a section's cross-references must rewrite the
  * same way the parent skill's do, or external hosts get wrong paths.
  */
+export const GEMINI_REVIEW_LOCAL_REFS = [
+  'checklist.md',
+  'design-checklist.md',
+  'gate-integrity.md',
+  'greptile-triage.md',
+  'TODOS-format.md',
+] as const;
+
+function rewriteGeminiReviewLocalRefs(content: string): string {
+  let out = content;
+  for (const file of GEMINI_REVIEW_LOCAL_REFS) {
+    out = out
+      .replaceAll('~/.gemini/skills/gstack/review/' + file, 'references/' + file)
+      .replaceAll('$HOME/.gemini/skills/gstack/review/' + file, 'references/' + file)
+      .replaceAll('${HOME}/.gemini/skills/gstack/review/' + file, 'references/' + file)
+      .replaceAll('$GSTACK_ROOT/review/' + file, 'references/' + file)
+      .replaceAll('`review/' + file + '`', '`references/' + file + '`');
+  }
+  out = out.replace(/`review\/sections\/([A-Za-z0-9._-]+\.md)`/g, '`sections/$1`');
+  return out;
+}
+
 function applyHostRewrites(content: string, hostConfig: HostConfig): string {
   let result = content;
   for (const rewrite of hostConfig.pathRewrites) {
@@ -744,7 +815,8 @@ function buildContext(
   skillNameOverride?: string,
 ): TemplateContext {
   const { name: extractedName } = extractNameAndDescription(tmplContent);
-  const skillName = skillNameOverride || extractedName || path.basename(path.dirname(tmplPath));
+  const dirName = path.basename(path.dirname(tmplPath));
+  const skillName = PREFIXED_SKILLS.includes(dirName) ? dirName : skillNameOverride || extractedName || dirName;
   const benefitsMatch = tmplContent.match(/^benefits-from:\s*\[([^\]]*)\]/m);
   const benefitsFrom = benefitsMatch
     ? benefitsMatch[1].split(',').map(s => s.trim()).filter(Boolean)
@@ -757,8 +829,11 @@ function buildContext(
     skillName, tmplPath, benefitsFrom, host, paths: HOST_PATHS[host],
     preambleTier,
     model: (host === 'codex' ? options.codexModel : null) ?? options.model ?? getHostConfig(host).defaultModel,
+    explicitModel: ((host === 'codex' && options.codexModel != null) || (options.model != null && !options.implicitModel)),
     interactive, explainLevel: options.explainLevel, installRoot: options.installRoot, planMode: options.planMode,
+    operationalLearnings: options.operationalLearnings,
     ...(options.modules ? { modules: options.modules } : {}),
+    ...(options.forceInlineSections ? { forceInlineSections: true } : {}),
   };
 }
 
@@ -825,9 +900,21 @@ function processExternalHost(
 /** sections/preamble.md: the shared preamble with the same host rewrites as a section file. */
 function renderSharedPreamble(ctx: TemplateContext, hostConfig: HostConfig, options: RenderOptions): string {
   let content = generateSharedPreambleFile(ctx);
-  content = ctx.host === 'claude' ? rewriteSectionBase(content, options.contentLinkRoot) : applyHostRewrites(content, hostConfig);
+  const preambleRefLinkRoot = (!options.operationalLearnings || !options.planMode) ? options.explicitLinkRoot : null;
+  content = ctx.host === 'claude' ? rewriteSectionBase(content, options.contentLinkRoot, preambleRefLinkRoot) : applyHostRewrites(content, hostConfig);
   content = rewriteInstallRoot(insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx), hostConfig, options.installRoot);
-  return GENERATED_HEADER.replace('{{SOURCE}}', 'scripts/resolvers/preamble-hoist.ts') + content;
+  const finalContent = GENERATED_HEADER.replace('{{SOURCE}}', 'scripts/resolvers/preamble-hoist.ts') + content;
+  if (isLeanPreamble(ctx) && !ctx.explicitModel && !options.installRoot && !options.contentLinkRoot) {
+    const overlayBudget = ctx.host === 'gemini' && shouldAppendHotPathOverlay(ctx) ? HOT_PATH_GEMINI_OVERLAY_MAX_BYTES : 0;
+    const cap = HOT_PATH_PREAMBLE_MAX_BYTES + (hostConfig.usesEnvVars ? PRELUDE_BYTE_BUDGET : 0) + overlayBudget;
+    const bytes = Buffer.byteLength(finalContent, 'utf8');
+    if (bytes > cap) {
+      throw new Error(
+        `Emitted lean sections/preamble.md exceeded ${cap}-byte cap (${bytes} bytes for host=${ctx.host}).`,
+      );
+    }
+  }
+  return finalContent;
 }
 
 function processTemplate(tmplPath: string, host: Host, options: RenderOptions): { outputPath: string; content: string; symlinkLoop?: boolean; metadata?: { outputPath: string; content: string }; preamble?: { outputPath: string; content: string }; autoplanSibling?: string } {
@@ -904,9 +991,13 @@ function processTemplate(tmplPath: string, host: Host, options: RenderOptions): 
   }
 
   // --out-dir: repoint section-base paths to the out-dir (no-op otherwise).
-  if (host === 'claude') content = rewriteSectionBase(content, options.contentLinkRoot);
+  if (host === 'claude') content = rewriteSectionBase(content, options.contentLinkRoot, (!options.operationalLearnings || !options.planMode) ? options.explicitLinkRoot : null);
   if (skillDir === '' || skillDir === '.') content = omitDisabledSkills(content, [...options.disabledSkills, ...excludedSkillDirs(options.modules)]);
-  content = rewriteInstallRoot(insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx), currentHostConfig, options.installRoot);
+  content = insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx);
+  if (host === 'gemini' && skillDir === 'review') {
+    content = rewriteGeminiReviewLocalRefs(content);
+  }
+  content = rewriteInstallRoot(content, currentHostConfig, options.installRoot);
 
   const preamble = hoistsPreamble(ctx) && tmplContent.includes('{{PREAMBLE}}') && !effectiveSuppressedResolvers(currentHostConfig, options).has('PREAMBLE')
     ? { outputPath: path.join(path.dirname(outputPath), 'sections', SHARED_PREAMBLE_FILE), content: renderSharedPreamble(ctx, currentHostConfig, options) }
@@ -976,9 +1067,13 @@ function processSectionTemplate(
   } else {
     // --out-dir: a section may cross-reference another section by absolute path;
     // repoint those to the out-dir too (no-op when --out-dir is unset).
-    content = rewriteSectionBase(content, options.contentLinkRoot);
+    content = rewriteSectionBase(content, options.contentLinkRoot, (!options.operationalLearnings || !options.planMode) ? options.explicitLinkRoot : null);
   }
-  content = rewriteInstallRoot(insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx), hostConfig, options.installRoot);
+  content = insertRuntimePreludes(rewriteCarvedSectionRefs(content, ctx), ctx);
+  if (host === 'gemini' && skillDir === 'review') {
+    content = rewriteGeminiReviewLocalRefs(content);
+  }
+  content = rewriteInstallRoot(content, hostConfig, options.installRoot);
 
   // Plain generated header (no frontmatter to insert after).
   content = GENERATED_HEADER.replace('{{SOURCE}}', path.basename(sectionTmplPath)) + content;
@@ -1011,14 +1106,17 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
   const options: RenderOptions = {
     outputRoot: path.resolve(settings.outputRoot ?? ROOT),
     contentLinkRoot: settings.contentLinkRoot ?? null,
+    explicitLinkRoot: settings.explicitLinkRoot ?? null,
     installRoot: settings.installRoot ?? null,
     disabledSkills: settings.disabledSkills ?? [],
     model: settings.model ?? null,
     codexModel: settings.codexModel ?? null,
+    implicitModel: settings.implicitModel ?? false,
     catalogMode: settings.catalogMode ?? 'trim',
     explainLevel: settings.explainLevel ?? 'default',
     gbrainDetected: settings.gbrainDetected ?? false,
     planMode: settings.planMode ?? true,
+    operationalLearnings: settings.operationalLearnings ?? true,
     modules: settings.modules ?? null,
   };
   const hosts = settings.host === 'all' ? ALL_HOST_NAMES as Host[] : [settings.host ?? 'claude'];
@@ -1064,6 +1162,9 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
         }
       } else {
         mkdirpSync(path.dirname(outputPath));
+        try {
+          if (fs.lstatSync(outputPath).isSymbolicLink()) fs.unlinkSync(outputPath);
+        } catch { /* absent */ }
         fs.writeFileSync(outputPath, content);
         log(`GENERATED: ${relativePath}`);
       }
@@ -1089,20 +1190,69 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
         if (options.modules?.excluded.has(`skill:${skillDir === '.' ? 'gstack' : skillDir}`)) continue;
         const result = processTemplate(path.join(ROOT, template.tmpl), host, options);
         const relativePath = rel(result.outputPath);
-        if (host !== 'claude') renderedNames.add(path.basename(path.dirname(result.outputPath)));
         if (result.symlinkLoop) {
           diagnostics.push({ kind: 'skipped', relativePath, host, message: `SKIPPED (symlink loop): ${relativePath}` });
           log(`SKIPPED (symlink loop): ${relativePath}`);
           continue;
         }
+        if (host !== 'claude') renderedNames.add(path.basename(path.dirname(result.outputPath)));
         emit(result.outputPath, result.content, 'skill', host);
-        if (result.autoplanSibling) emit(result.autoplanSibling, result.content, 'skill', host);
+        if (result.autoplanSibling) {
+          const siblingDir = path.basename(path.dirname(result.outputPath));
+          const baseSibling = usesLazySections(host, skillDir)
+            ? processTemplate(path.join(ROOT, template.tmpl), host, { ...options, forceInlineSections: true }).content
+            : result.content;
+          const siblingContent = skillDir === 'plan-eng-review'
+            ? baseSibling
+            : baseSibling.replaceAll(
+                `installed \`${siblingDir}\` SKILL.md directory`,
+                'installed `gstack-autoplan` SKILL.md directory',
+              );
+          emit(result.autoplanSibling, siblingContent, 'skill', host);
+        }
         if (result.metadata) emit(result.metadata.outputPath, result.metadata.content, 'metadata', host);
         if (result.preamble) emit(result.preamble.outputPath, result.preamble.content, 'preamble', host);
         if (skillDir === 'qa') {
           const report = fs.readFileSync(path.join(ROOT, 'qa', 'templates', 'functional-report-template.md'), 'utf-8');
           emit(path.join(path.dirname(result.outputPath), 'templates', 'functional-report-template.md'),
             (host === 'claude' ? '' : GENERATED_HEADER.replace('{{SOURCE}}', 'qa/templates/functional-report-template.md')) + report, 'asset', host);
+          if (host !== 'claude') {
+            const values = fs.readFileSync(path.join(ROOT, 'qa', 'references', 'worst-case-values.md'), 'utf-8');
+            emit(path.join(path.dirname(result.outputPath), 'references', 'worst-case-values.md'),
+              GENERATED_HEADER.replace('{{SOURCE}}', 'qa/references/worst-case-values.md') + values, 'asset', host);
+          }
+        }
+        if (skillDir === 'review' && host !== 'claude') {
+          const refsDir = path.join(ROOT, 'review', 'references');
+          if (fs.existsSync(refsDir)) {
+            for (const name of fs.readdirSync(refsDir).sort()) {
+              if (!name.endsWith('.md')) continue;
+              const body = fs.readFileSync(path.join(refsDir, name), 'utf-8');
+              let renderedRef = applyHostRewrites(body, hostConfig);
+              if (host === 'gemini') renderedRef = rewriteGeminiReviewLocalRefs(renderedRef);
+              renderedRef = rewriteInstallRoot(renderedRef, hostConfig, options.installRoot);
+              emit(path.join(path.dirname(result.outputPath), 'references', name),
+                GENERATED_HEADER.replace('{{SOURCE}}', `review/references/${name}`) + renderedRef, 'asset', host);
+            }
+          }
+          if (host === 'gemini') {
+            for (const name of GEMINI_REVIEW_LOCAL_REFS) {
+              const srcPath = path.join(ROOT, 'review', name);
+              if (!fs.existsSync(srcPath)) continue;
+              const body = fs.readFileSync(srcPath, 'utf-8').replace(/\r\n/g, '\n');
+              const renderedRef = rewriteInstallRoot(rewriteGeminiReviewLocalRefs(applyHostRewrites(body, hostConfig)), hostConfig, options.installRoot);
+              emit(path.join(path.dirname(result.outputPath), 'references', name),
+                GENERATED_HEADER.replace('{{SOURCE}}', `review/${name}`) + renderedRef, 'asset', host);
+            }
+          }
+        }
+        const assetsDir = path.join(ROOT, skillDir, 'assets');
+        if (host !== 'claude' && fs.existsSync(assetsDir)) {
+          for (const name of fs.readdirSync(assetsDir).sort()) {
+            if (!name.endsWith('.js')) throw new Error(`${skillDir}/assets/${name}: only .js assets have a generated banner form`);
+            const banner = GENERATED_HEADER.replace('{{SOURCE}}', `${skillDir}/assets/${name}`).replace(/^/gm, '// ').replace(/\/\/ $/, '');
+            emit(path.join(path.dirname(result.outputPath), 'assets', name), banner + fs.readFileSync(path.join(assetsDir, name), 'utf-8'), 'asset', host);
+          }
         }
         tokenBudget.push({ skill: relativePath, lines: result.content.split('\n').length, tokens: Math.round(result.content.length / 4) });
         const bytes = Buffer.byteLength(result.content, 'utf8');
@@ -1133,6 +1283,53 @@ export async function runGeneration(settings: GenerationOptions = {}): Promise<G
       }
       if (host === 'claude' && includesSkill(hostConfig, 'ship') && templates.some(t => t.tmpl === 'ship/SKILL.md.tmpl')) {
         emit(path.join(options.outputRoot, SHIP_DRIVER_RELPATH), renderShipDriver(options), 'asset', host);
+      }
+
+      if (host === 'claude' || renderedNames.has('gstack')) {
+        const refCtx: TemplateContext = {
+          skillName: 'gstack-shared-preamble',
+          tmplPath: 'SKILL.md.tmpl',
+          host,
+          paths: HOST_PATHS[host],
+          preambleTier: 3,
+          model: options.model ?? hostConfig.defaultModel,
+          explicitModel: options.model != null && !options.implicitModel,
+          explainLevel: options.explainLevel,
+          installRoot: options.installRoot,
+          planMode: options.planMode,
+          operationalLearnings: options.operationalLearnings,
+        };
+        let refContent = generateFullPreambleReference(refCtx);
+        if (host !== 'claude') refContent = applyHostRewrites(refContent, hostConfig);
+        refContent = rewriteInstallRoot(insertRuntimePreludes(refContent, refCtx), hostConfig, options.installRoot);
+        const refOut = host === 'claude'
+          ? path.join(options.outputRoot, FULL_PREAMBLE_REFERENCE_PATH)
+          : path.join(options.outputRoot, hostConfig.hostSubdir, 'skills', 'gstack', FULL_PREAMBLE_REFERENCE_PATH);
+        emit(
+          refOut,
+          GENERATED_HEADER.replace('{{SOURCE}}', 'scripts/resolvers/preamble-hoist.ts') + refContent,
+          'asset',
+          host,
+        );
+      }
+      if (host === 'claude' && fs.existsSync(path.join(ROOT, 'packs', 'skill-packs.json'))) {
+        emit(
+          path.join(options.outputRoot, OPT_IN_MANIFEST_FILE),
+          renderOptInManifestJson(ROOT),
+          'asset',
+          host,
+        );
+      }
+      // Always bill canonical ROOT: --out-dir rewrites section paths to scratch
+      // roots, so the committed context-bill doc always describes the source tree.
+      // Skip per-user --install-root renders so ./setup does not write a stray doc.
+      if (host === 'claude' && !options.installRoot) {
+        emit(
+          path.join(options.outputRoot, CONTEXT_BILL_RELPATH),
+          generateContextBillDoc(ROOT),
+          'context-bill',
+          host,
+        );
       }
 
       if (host === 'openclaw') {

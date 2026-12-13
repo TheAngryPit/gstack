@@ -105,45 +105,7 @@ describe('Capy pass program (fake host, real bins)', () => {
     }
   }, 240_000);
 
-  test('decision 3.5 runs in the program: one fix-check reader whose prompt is the render CLI brief byte for byte, sent and collected', async () => {
-    const { dir, env } = repo();
-    const out = path.join(dir, '.state/run/fc');
-    const files = path.join(dir, '.state/fc');
-    fs.mkdirSync(files, { recursive: true });
-    const fc: Record<string, string> = {};
-    for (const [k, v] of [['fix_list', '1. src/a.ts: guard v80\n'], ['hunks', 'diff --git a/src/a.ts b/src/a.ts\n+export const v81 = 81;\n'], ['tests', 'bun test: 3 pass, 0 fail\n'], ['callers', 'none\n']]) { fc[k] = path.join(files, k + '.txt'); fs.writeFileSync(fc[k]!, v!); }
-    const planFlags = ['--pass', '1', '--last', 'full', '--fixed-below'];
-    const missing = await runPass(host(dir, env), { base: 'main', out: path.join(dir, '.state/run/fc0'), pass: 'x19fc0', planFlags });
-    expect(missing).toContain('STOP: gstack-review-dispatch pass exited');
-    expect(missing).toContain('the plan dispatches a fix-check: pass needs --fix-list, --hunks and --tests');
-    const h = host(dir, env);
-    const res = await runPass(h, { base: 'main', out, pass: 'x19fc', planFlags, fixCheck: fc, logStart: ['review-fix-check'] });
-    expect(res).toMatch(/REVIEW_LOG_START: review-fix-check token=\S+/);
-    expect(res).toContain('NEXT: judge (Phase 4)');
-    expect(h.creates.map(c => c.title)).toEqual(['ship x19fc fix-check']);
-    const cli = bin(dir, env, ['render', '--role', 'fix-check', '--out', path.join(dir, '.state/cli'), '--fix-list', fc.fix_list!, '--hunks', fc.hunks!, '--tests', fc.tests!, '--callers', fc.callers!]);
-    expect(cli.status).toBe(0);
-    expect(h.creates[0]!.prompt).toBe(fs.readFileSync(path.join(dir, '.state/cli/fix-check.prompt.md'), 'utf8'));
-    expect(h.creates[0]!.prompt).toContain('You are the fix-check reviewer');
-    const v = bin(dir, env, ['verify', '--ledger', path.join(out, 'review-ledger.jsonl')]).stdout;
-    expect(v).toMatch(/^BRIEF fix-check MATCH rendered=(\w+) sent=\1$/m);
-    expect(v).toMatch(/^OUTPUT fix-check MATCH /m);
-  }, 240_000);
 
-  // Value: protects=decision 3.5's fix-check takes a review-fix-check start token even when the parent passes the Capy skill's
-  //   logStart ["review"], so its row is never a pass and a review_loop_exception can follow it; fails_when=the fix-check pass logs a
-  //   review start; why_new=ggstack#52 (GST-1031): a scoped fix-check logged as review counted as a second pass; seam=the pass program;
-  //   no_claim=what the parent writes in the row
-  test('a fix-check pass given logStart ["review"] takes the review-fix-check start', async () => {
-    const { dir, env } = repo();
-    const files = path.join(dir, '.state/fc');
-    fs.mkdirSync(files, { recursive: true });
-    const fc: Record<string, string> = {};
-    for (const [k, v] of [['fix_list', '1. src/a.ts: guard v80\n'], ['hunks', 'diff --git a/src/a.ts b/src/a.ts\n+export const v81 = 81;\n'], ['tests', 'bun test: 3 pass, 0 fail\n']]) { fc[k] = path.join(files, k + '.txt'); fs.writeFileSync(fc[k]!, v!); }
-    const res = await runPass(host(dir, env), { base: 'main', out: path.join(dir, '.state/run/fcr'), pass: 'x52fc', planFlags: ['--pass', '1', '--last', 'full', '--fixed-below'], fixCheck: fc, logStart: ['review'] });
-    expect(res).toMatch(/REVIEW_LOG_START: review-fix-check token=\S+/);
-    expect(res).not.toMatch(/REVIEW_LOG_START: review token=/);
-  }, 240_000);
 
   test('Step 11 records one start per row it logs, even when two rows share a skill (native and outside adversarial-review)', async () => {
     const { dir, env } = repo();
@@ -160,6 +122,25 @@ describe('Capy pass program (fake host, real bins)', () => {
     expect(Object.keys(m.log_starts).sort()).toEqual(['voices:adversarial-review', 'voices:adversarial-review#2']);
     const again = await runPass(h, { ...base, stage: 'voices', models, logStart: ['adversarial-review', 'adversarial-review'] });
     expect(again).not.toContain('REVIEW_LOG_START:');
+  }, 240_000);
+
+  // Value: protects=a stop on a second-model blocker binds: Step 11 with no logStart starts one adversarial-review token per voice
+  //   row it will log (the native adversarial and the second-model reader), so neither row is logged unbound; fails_when=the
+  //   default starts one token for two voice rows, the second-model row logs uncaptured and gstack-ship-receipt stop refuses
+  //   STOP_UNBOUND (CAPY-1 on yc-software/qm#3973, GSKI-1 on gskills#45 and #46); seam=the pass program's voices start
+  test('Step 11 with no logStart starts one token per voice row it logs, so a second-model blocker can bind its stop', async () => {
+    const { dir, env } = repo();
+    const out = path.join(dir, '.state/run/p1');
+    const h = host(dir, env);
+    const base = { base: 'main', out, pass: 'x22p1', planFlags: ['--depth-floor', 'full'] };
+    expect(await runPass(h, base)).toContain('NEXT: judge (Phase 4)');
+    const models = { 'outside-voice': { model_id: 'openai/gpt-6.1-sol' }, 'adversarial-native': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } };
+    const res = await runPass(h, { ...base, stage: 'voices', models });
+    const starts = res.split('\n').filter(l => l.startsWith('REVIEW_LOG_START: adversarial-review'));
+    expect(starts.length).toBe(2);
+    expect(new Set(starts.map(l => l.split('token=')[1])).size).toBe(2);
+    const m = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8'));
+    expect(Object.keys(m.log_starts).sort()).toEqual(['voices:adversarial-review', 'voices:adversarial-review#2']);
   }, 240_000);
 
   test('a repeat pass reads the range: diffBase reaches the specialists and the Red Team, byte for byte the render CLI at that base', async () => {
@@ -179,29 +160,10 @@ describe('Capy pass program (fake host, real bins)', () => {
     expect(h.creates.find(c => c.title === 'ship x21p2 red-team')!.prompt).toContain('DIFF_BASE=' + rangeBase);
   }, 240_000);
 
-  // Value: protects=the pass program dispatches the owner's granted fix-check from the plan, as decision 3.5 runs any fix-check, instead of PASS: none; fails_when=a recorded grant still prints PASS: none next=stop and the lane renders, sends and collects the fix-check by hand (C6-36 after-opus-grant);
-  //   why_new=GST-967; seam=the pass program; no_claim=the fix-check reviewer's verdict
-  test('GST-967: a recorded grant after round 2 runs its one scoped fix-check through the program', async () => {
-    const { dir, env } = repo();
-    const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
-    const add = spawnSync(path.join(BIN, 'gstack-approvals'), ['add', '--ask', `Owner grant: one scoped fix-check after round 2 (review_loop_grant ${head.slice(0, 12)})`, '--words', 'one scoped fix-check after round 2', '--by', 'GStack Minder', '--scope', 'this /ship invocation', '--json'], { cwd: dir, env: { ...env, GSTACK_APPROVALS_MIRROR: '0' }, encoding: 'utf8', timeout: 60_000 });
-    expect(add.status, add.stderr).toBe(0);
-    const id = JSON.parse(add.stdout).added[0] as string;
-    const files = path.join(dir, '.state/gfc');
-    fs.mkdirSync(files, { recursive: true });
-    const fc: Record<string, string> = {};
-    for (const [k, v] of [['fix_list', '1. src/a.ts: guard v80\n'], ['hunks', 'diff --git a/src/a.ts b/src/a.ts\n+export const v81 = 81;\n'], ['tests', 'bun test: 3 pass, 0 fail\n'], ['callers', 'none\n']]) { fc[k] = path.join(files, k + '.txt'); fs.writeFileSync(fc[k]!, v!); }
-    const h = host(dir, env);
-    const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/gfc'), pass: 'x30gfc', planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--range-base', head, '--grant', id], fixCheck: fc, logStart: ['review-fix-check'] });
-    expect(res).not.toContain('PASS: none');
-    expect(res).toContain(`NEXT: fix-check (the owner's grant ${id}`);
-    expect(h.creates.map(c => c.title)).toEqual(['ship x30gfc fix-check']);
-    expect(res).toContain('NEXT: judge (Phase 4)');
-  }, 240_000);
 
-  // Value: protects=the Capy pass program runs a scoped repeat with no fix-check files, dispatches its Red Team and leaves the fix-check to Step 3.5 as GST-619 does on the CLI; fails_when=the program stops a scoped plan for missing files or creates a fix-check reader in the scoped manifest;
-  //   why_new=#3670 Step 11 (adversarial 1, red team 1), re-scoped to GST-619's model in the merge of main; seam=none; no_claim=the Step 3.5 fix-check itself
-  test('a scoped repeat runs without fixCheck files and leaves its fix-check to Step 3.5 (GST-619)', async () => {
+  // Value: protects=the Capy pass program runs the full round 2 that replaced the scoped pass with no fix-check files, plans no fix-check and dispatches the Red Team in the manifest (GST-3562 part 3); fails_when=the program stops the round for missing files, plans a fix-check, or leaves the Red Team out;
+  //   why_new=#3670 Step 11 (adversarial 1, red team 1), re-scoped to GST-3562 part 3's full round 2; seam=none; no_claim=what the readers find
+  test('a full round 2 on a small fix range runs without fixCheck files, plans no fix-check and dispatches the Red Team (GST-3562 part 3)', async () => {
     const { dir, env } = repo();
     const sh = (c: string) => spawnSync('bash', ['-c', c], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
     const rangeBase = sh('git rev-parse HEAD').stdout.trim();
@@ -209,31 +171,41 @@ describe('Capy pass program (fake host, real bins)', () => {
     const planFlags = ['--pass', '1', '--last', 'full', '--fixed-blocking', '--pass1-depth', 'standard', '--range-base', rangeBase];
     const h = host(dir, env);
     const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/s1'), pass: 'x22s1', diffBase: rangeBase, planFlags });
-    expect(res).toContain('next=scoped');
+    expect(res).toContain('next=full');
     expect(res).not.toContain('STOP:');
-    expect(res).toContain('FIX_CHECK: planned');
+    expect(res).not.toContain('FIX_CHECK:');
     expect(h.creates.map(c => c.title)).not.toContain('ship x22s1 fix-check');
     expect(h.creates.map(c => c.title)).toContain('ship x22s1 red-team');
+    const m = JSON.parse(fs.readFileSync(path.join(dir, '.state/run/s1/pass-manifest.json'), 'utf8')) as { readers: { role?: string }[] };
+    expect(m.readers.some(r => r.role === 'red-team')).toBe(true);
+    expect(m.readers.some(r => r.role === 'fix-check')).toBe(false);
   }, 240_000);
 
-  // Value: protects=a scoped pass run through the Capy program as the driver now says, with no diffBase, gives the pending Step 11 voices the merge base and only the Red Team the fix range (GST-619); fails_when=the program sends a scoped pass a base of its own or the voices read the range before Step 11 ran;
-  //   why_new=#3670 merge fix-check (row 454); the driver test "a scoped repeat pass passes no diffBase" is the failing-first half; seam=none; no_claim=an explicit --diff-base, which GST-619 lets win
-  test('a scoped pass run as the driver says keeps the merge base for the Step 11 voices; only the Red Team reads the fix range', async () => {
+  // Value: protects=a full round 2 run through the Capy program as the driver says (--diff-base RANGE_BASE) gives the Red Team and specialists the fix range, and the Step 11 voices that have not run yet the merge base, so they read the whole PR; once Step 11 ran (--adversarial-ran) the voices read the range;
+  //   fails_when=a pending native adversarial or outside voice reads only the fix range, or a voice that already ran ignores --diff-base; why_new=GST-3562 part 3 round-1 second-model review (first-time Step 11 voices read only the fix range); seam=none; no_claim=what the readers find
+  test('a full round 2 run as the driver says reads the fix range, except pending Step 11 voices, which read the merge base until Step 11 has run', async () => {
     const { dir, env } = repo();
     const sh = (c: string) => spawnSync('bash', ['-c', c], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
     const mergeBase = sh('git merge-base main HEAD').stdout.trim();
     const rangeBase = sh('git rev-parse HEAD').stdout.trim();
     expect(sh('echo "export const fix = 2;" >> src/a.ts && git commit -qam fix').status).toBe(0);
-    const out = path.join(dir, '.state/run/s2');
+    type M = { diff_base: string; readers: { role?: string; stage: string; diff_base?: string }[] };
+    const at = (m: M, r: { diff_base?: string }) => r.diff_base ?? m.diff_base;
     const planFlags = ['--pass', '1', '--last', 'full', '--fixed-blocking', '--pass1-depth', 'standard', '--range-base', rangeBase];
-    const res = await runPass(host(dir, env), { base: 'main', out, pass: 'x22s2', planFlags });
-    expect(res).toContain('next=scoped');
-    const m = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')) as { diff_base: string; readers: { role?: string; stage: string; diff_base?: string }[] };
-    expect(m.diff_base).toBe(mergeBase);
-    expect(m.readers.find(r => r.role === 'red-team')!.diff_base).toBe(rangeBase);
-    const voices = m.readers.filter(r => r.stage === 'voices');
-    expect(voices.length).toBeGreaterThan(0);
-    for (const v of voices) expect(v.diff_base ?? m.diff_base).toBe(mergeBase);
+    for (const [pass, flags, voiceBase] of [['x22s2', planFlags, mergeBase], ['x22s3', [...planFlags, '--adversarial-ran'], rangeBase]] as const) {
+      const out = path.join(dir, '.state/run', pass);
+      const res = await runPass(host(dir, env), { base: 'main', out, pass, diffBase: rangeBase, planFlags: [...flags] });
+      expect(res).toContain('next=full');
+      const m = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')) as M;
+      expect(m.diff_base).toBe(rangeBase);
+      expect(at(m, m.readers.find(r => r.role === 'red-team')!)).toBe(rangeBase);
+      const specialists = m.readers.filter(r => r.stage === 'specialists');
+      expect(specialists.length).toBeGreaterThan(0);
+      for (const s of specialists) expect(at(m, s)).toBe(rangeBase);
+      const voices = m.readers.filter(r => r.role === 'adversarial-native' || r.role === 'outside-voice');
+      expect(voices.length).toBeGreaterThan(0);
+      for (const v of voices) expect(at(m, v)).toBe(voiceBase);
+    }
   }, 240_000);
 
   // Value: protects=the program's final NEXT line survives a return that its reader outputs push to the 32 KB cap, and a pass whose out is not <run dir>/<pass dir> says it skipped the parts; fails_when=finish() cuts the tail line, the room ignores the parts trailer, or parts are skipped without a line;

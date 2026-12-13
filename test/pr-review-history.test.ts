@@ -42,10 +42,12 @@ describe('prReviewHistory', () => {
     expect(prReviewHistory(body)).toMatchObject({ rounds: 1, full: 1, rechecks: 1, runs: 1, heads: 3 });
   });
 
-  test('the same run written twice counts once', () => {
+  test('the same run written twice at one head counts once; a run id reused at another head counts again (gstack-evals#406)', () => {
     let body = placeReceipt('', receipt(sha('a'), { passes: 1, rounds: 1 }, { run: 'r1' }));
-    body = placeReceipt(body, receipt(sha('b'), { passes: 1, rounds: 1 }, { run: 'r1' }));
+    body = placeReceipt(body, receipt(sha('a'), { passes: 1, rounds: 1, deferred: 1 }, { run: 'r1' }));
     expect(prReviewHistory(body)).toMatchObject({ rounds: 1, runs: 1 });
+    body = placeReceipt(body, receipt(sha('b'), { passes: 1, rounds: 1 }, { run: 'r1' }));
+    expect(prReviewHistory(body)).toMatchObject({ rounds: 2, runs: 2 });
   });
 
   test('a started stub counts its rounds so far until its run writes a receipt, which replaces it', () => {
@@ -143,11 +145,9 @@ describe('route (F1: the merge head gets a full review; a re-check is advice onl
     expect(reviewRoute({ full: 1 })).toMatchObject({ route: 'final', reason: expect.stringContaining('round 2 of 2') });
   });
 
-  test('at the cap a new head gets one read-only full review; an extra-round grant buys a round with its fix round', () => {
+  test('at the cap a new head gets one read-only full review', () => {
     expect(reviewRoute({ full: 2 })).toMatchObject({ route: 'read-only', reason: expect.stringContaining('no fix round') });
     expect(reviewRoute({ full: 3 }).route).toBe('read-only');
-    expect(reviewRoute({ full: 2 }, { grant: 'a-1' })).toMatchObject({ route: 'final', reason: expect.stringContaining('a-1') });
-    expect(reviewRoute({ full: 3 }, { grant: 'a-1' }).route).toBe('read-only');
   });
 
   test('a re-check carry from an old receipt adds no full round, so it never moves the route', () => {

@@ -928,7 +928,7 @@ struct Runner {
       env: { ...process.env, DYLD_LIBRARY_PATH: workDir },
     });
     if (run.status !== 0) throw new Error(`generated Optional accessor failed at runtime:\n${run.stderr}`);
-  });
+  }, 120_000);
 });
 
 describe('SwiftSyntax generator parity', () => {

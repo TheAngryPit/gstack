@@ -1,7 +1,7 @@
 ---
 name: gstack-upgrade
 version: 1.1.0
-description: Upgrade GStack from verified fork CI.
+description: Upgrade GStack from verified fork CI. (gstack)
 triggers:
   - upgrade gstack
   - update gstack version
