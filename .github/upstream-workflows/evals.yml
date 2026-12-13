@@ -113,15 +113,9 @@ jobs:
     # route job, which refuses a screen of a fork or closed PR, and skips a
     # superseded screen, whose slices plan nothing.
     needs: [route]
-<<<<<<< HEAD:.github/upstream-workflows/evals.yml
     if: ${{ github.repository == 'garrytan/gstack' && (github.actor != 'dependabot[bot]' && needs.route.outputs.superseded != 'true') }}
     runs-on: ubicloud-standard-8
     timeout-minutes: 15
-=======
-    if: github.actor != 'dependabot[bot]' && needs.route.outputs.superseded != 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
->>>>>>> c55a9d37caa003cf673721d7f859be63b7484a20:.github/workflows/evals.yml
     permissions:
       contents: read
       packages: write

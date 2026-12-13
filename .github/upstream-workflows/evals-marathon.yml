@@ -26,14 +26,9 @@ env:
 
 jobs:
   build-image:
-<<<<<<< HEAD:.github/upstream-workflows/evals-marathon.yml
     if: github.repository == 'garrytan/gstack'
     runs-on: ubicloud-standard-8
     timeout-minutes: 15
-=======
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
->>>>>>> c55a9d37caa003cf673721d7f859be63b7484a20:.github/workflows/evals-marathon.yml
     permissions:
       contents: read
       packages: write
@@ -86,12 +81,8 @@ jobs:
 
 
   plan-slices:
-<<<<<<< HEAD:.github/upstream-workflows/evals-marathon.yml
     if: github.repository == 'garrytan/gstack'
     runs-on: ubicloud-standard-8
-=======
-    runs-on: ubuntu-24.04
->>>>>>> c55a9d37caa003cf673721d7f859be63b7484a20:.github/workflows/evals-marathon.yml
     timeout-minutes: 10
     permissions:
       contents: read
