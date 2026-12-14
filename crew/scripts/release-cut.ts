@@ -69,6 +69,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { createHash } from 'node:crypto';
 import { spawnSync } from '../../lib/spawn-sync';
 import { FLOOR_HOURS, IMPORTANT_FLOOR_HOURS, SCHEDULED_GRACE_HOURS, decideDaily, importantChanges, type DailyDecision, type ImportantChange, type Trigger } from './release-cadence';
 import { KIND_LABEL, NOTES_CAP, changeSources, changelogEntries, compareVersions, releaseKind, releaseName, releaseNotes, resolveRepoName } from './release-notes';
@@ -416,6 +417,7 @@ export interface Plan {
   tagExists: 'no' | 'same' | 'other'; stableAt: boolean; notes: string; skipped: string[];
   exception: Exception | null; floor: Floor; ridingAlong: number;
   name?: string;
+  incidentRecord?: string;
 }
 export type RefusalCode = 'NOTHING_NEW' | 'NO_GREEN_COMMIT' | 'NO_RELEASE_PR' | 'NOTES_MISSING' | 'REFUSED' | 'REFUSED_FLOOR' | 'FLOOR_UNKNOWN' | 'REFUSED_SECURITY' | 'REFUSED_REGRESSION';
 /** `sha` names the candidate on NO_RELEASE_PR and NOTES_MISSING, which come after the candidate was picked but before a plan exists. */
@@ -504,6 +506,9 @@ export function planRelease(o: PlanOptions): PlanResult {
   const tag = 'v' + version;
   const existing = git(['rev-parse', '--verify', '-q', 'refs/tags/' + tag + '^{commit}']);
   const tagExists: Plan['tagExists'] = !existing.ok ? 'no' : existing.out === sha ? 'same' : 'other';
+  const annotation = tagExists === 'same' ? git(['for-each-ref', '--format=%(contents)', 'refs/tags/' + tag]) : null;
+  const incidentRecord = annotation?.ok ? /^Incident-20261213: .*$/m.exec(annotation.out)?.[0] : undefined;
+  if (incidentRecord && prevStable !== sha) return { ok: false, code: 'REFUSED', message: 'INCIDENT_PARTIAL: tag without matching stable; do not retry; crew/docs/release-cut.md#incident-partial' };
   // The tag on an earlier commit of the same line means VERSION has not moved since that release: no
   // release PR landed (docs/ship-policy.md#release-stamp). Anywhere else, a version was stamped twice.
   if (tagExists === 'other' && git(['merge-base', '--is-ancestor', existing.out, sha]).ok) return { ok: false, code: 'NO_RELEASE_PR', sha, message: 'tag ' + tag + ' already names ' + existing.out.slice(0, 12) + ', an earlier commit, not ' + sha.slice(0, 12) + ': VERSION has not moved since that release, so no release PR landed; the Captain runs gstack-release-stamp open and lands it, then the cut runs' };
@@ -546,12 +551,14 @@ export function planRelease(o: PlanOptions): PlanResult {
   const name = releaseName(repo, git);
   const changelog = git(['show', sha + ':CHANGELOG.md']);
   const date = git(['show', '-s', '--format=%cs', sha]).out;
-  const written = releaseNotes({ repo, name, version, date, prevVersion, prevTag, entries: changelog.ok ? changelogEntries(changelog.out) : [], hotfix: Boolean(o.ref), first: !before, exception, sources: changeSources(git, before, sha) });
+  const hotfix = Boolean(o.ref || incidentRecord);
+  const written = releaseNotes({ repo, name, version, date, prevVersion, prevTag, entries: changelog.ok ? changelogEntries(changelog.out) : [], hotfix, first: !before, exception, sources: changeSources(git, before, sha) });
   if (!written.ok) return { ok: false, code: 'NOTES_MISSING', sha, message: written.why };
-  const notes = written.body;
+  if (incidentRecord && !incidentRecord.endsWith(' notes=' + createHash('sha256').update(written.body).digest('hex'))) return { ok: false, code: 'REFUSED', message: 'INCIDENT_PARTIAL: release notes differ from the annotated tag; crew/docs/release-cut.md#incident-partial' };
+  const notes = written.body + (incidentRecord ? '\n\n' + incidentRecord + '\n' : '');
   const floor = floorStatus({ git, gh, repo, prevStable, sha, exception: exception?.kind ?? null, scheduled: Boolean(o.scheduled), now: o.now?.() ?? Date.now(), floorHours: o.floorHours });
   const ridingAlong = written.versions - 1;
-  const plan: Plan = { sha, version, tag, date, hotfix: Boolean(o.ref), via, prevStable, prevVersion, prevTag, tagExists, stableAt: prevStable === sha, notes, skipped, exception, floor, ridingAlong, name };
+  const plan: Plan = { sha, version, tag, date, hotfix, via, prevStable, prevVersion, prevTag, tagExists, stableAt: prevStable === sha, notes, skipped, exception, floor, ridingAlong, name, ...(incidentRecord ? { incidentRecord } : {}) };
   if (floor.verdict === 'refused' || floor.verdict === 'unknown') return { ok: false, code: floor.verdict === 'refused' ? 'REFUSED_FLOOR' : 'FLOOR_UNKNOWN', message: floor.message!, next: floor.next, plan };
   return { ok: true, plan };
 }
@@ -564,6 +571,7 @@ export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDi
   const name = resolveRepoName(o.repo, git) ?? p.name ?? 'gstack';
   const lines: string[] = [];
   const existing = git(['rev-parse', '--verify', '-q', 'refs/tags/' + p.tag + '^{commit}']);
+  if (p.incidentRecord && (!p.stableAt || !existing.ok)) return { ok: false, lines: ['INCIDENT_PARTIAL: unexpected tag state; crew/docs/release-cut.md#incident-partial'] };
   if (existing.ok && existing.out !== p.sha) return { ok: false, lines: ['TAG: ' + p.tag + ' already names ' + existing.out.slice(0, 12) + ', not ' + p.sha.slice(0, 12)] };
   if (!existing.ok) {
     const message = name + ' ' + p.tag + ' (' + releaseKind(p.hotfix, p.exception) + ' release)' + (p.exception ? '\n\n' + KIND_LABEL[p.exception.kind] + ': ' + p.exception.reason + '\nVerified: ' + p.exception.evidence : '') + (o.waiver ? '\n\nBenchmark-waiver: ' + o.waiver : '');
@@ -585,6 +593,9 @@ export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDi
     lines.push('STABLE: already at ' + p.sha.slice(0, 12));
   }
   const view = gh(['release', 'view', p.tag, '--repo', o.repo, '--json', 'tagName']);
+  if (p.incidentRecord && !canFinishIncident(p, git, gh, o.repo, view)) {
+    return { ok: false, lines: ['INCIDENT_PARTIAL: cannot confirm publication-only state; crew/docs/release-cut.md#incident-partial'] };
+  }
   if (view.status === 0) {
     lines.push('RELEASE: ' + p.tag + ' already published');
   } else {
@@ -596,6 +607,18 @@ export function cutRelease(p: Plan, o: { repo: string; git: Git; gh: Gh; notesDi
     lines.push(('RELEASE: ' + p.tag + ' published ' + created.stdout.trim()).trim());
   }
   return { ok: true, lines };
+}
+
+function canFinishIncident(p: Plan, git: Git, gh: Gh, repo: string, view: ReturnType<Gh>): boolean {
+  if (view.status !== 1 || !/release not found|HTTP 404/i.test(view.stderr)) return false;
+  const ref = 'refs/tags/' + p.tag;
+  const local = git(['rev-parse', '--verify', ref + '^{tag}']);
+  const remote = git(['ls-remote', 'origin', 'refs/heads/stable', ref, ref + '^{}']);
+  if (!local.ok || !remote.ok) return false;
+  const refs = new Set(remote.out.split('\n'));
+  if (!refs.has(`${p.sha}\trefs/heads/stable`) || !refs.has(`${local.out}\t${ref}`) || !refs.has(`${p.sha}\t${ref}^{}`)) return false;
+  const release = gh(['api', `repos/${repo}/releases/tags/${p.tag}`]);
+  return release.status === 1 && /\bHTTP 404\b/.test(release.stderr);
 }
 
 export function describePlan(p: Plan, dryRun: boolean, repo?: string): string[] {
@@ -660,6 +683,10 @@ function arg(name: string): string | undefined {
 }
 
 if (import.meta.main) {
+  if (process.argv.slice(2).some(a => /^--(?:incident|publish-20261213)/.test(a))) {
+    console.error('The one-time workflow recovery cut has ended. No release was attempted.');
+    process.exit(1);
+  }
   const repo = arg('--repo');
   const dryRun = process.argv.includes('--dry-run');
   const summary = arg('--summary');

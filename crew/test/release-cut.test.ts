@@ -10,6 +10,7 @@ import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { createHash } from 'node:crypto';
 import { bunIsolationArgs } from '../../lib/bun-isolation';
 import { PR303, PR303_RERUN_PASSED, ciRest, ciShimCases, type CiAtCommit } from '../../test/helpers/ci-attempts-fixture';
 import { gitFixtureTemplate, rebindGitDir } from '../../test/helpers/git-fixture-template';
@@ -1069,6 +1070,89 @@ function cutFirst(f: ReturnType<typeof fixture>) {
   if (moved.at === null) throw new Error(moved.why);
   return moved.at;
 }
+
+describe('release-cut: retired workflow recovery', () => {
+  function tagged(badNotes = false) {
+    const f = fixture();
+    cutFirst(f);
+    const ref = f.release('1.0.4', 'Workflow recovery.');
+    f.refresh();
+    const ctx = { repo: f.repo, git: f.git, gh: f.gh, now: pastFloor };
+    const initial = planRelease({ ...ctx, ref });
+    if (!initial.ok) throw new Error(initial.code);
+    const { tag, notes } = initial.plan;
+    const record = 'Incident-20261213: fixture notes=' + createHash('sha256').update(badNotes ? 'different' : notes).digest('hex');
+    git(f.seed, 'tag', '-a', tag, ref, '-m', record);
+    git(f.seed, 'push', '-q', 'origin', 'refs/tags/' + tag);
+    f.refresh();
+    const move = () => {
+      git(f.origin, 'update-ref', 'refs/heads/stable', ref, f.shas['1.0.3']!);
+      f.refresh();
+    };
+    return { f, ctx, ref, tag, notes, record, move };
+  }
+
+  test('retired CLI arguments fail before ordinary dispatch even without --dry-run', () => {
+    const f = fixture();
+    const before = git(f.origin, 'show-ref');
+    for (const args of [['--incident-20261213', 'workflow-recovery'], ['--publish-20261213']]) {
+      const r = spawnSync(process.execPath, [...bunIsolationArgs(), '--no-install', 'run', path.resolve(import.meta.dir, '../scripts/release-cut.ts'),
+        '--repo', f.repo, '--ref', f.shas['1.0.3']!, ...args], { cwd: f.work, timeout: 10_000, encoding: 'utf8' });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('No release was attempted');
+      expect(git(f.origin, 'show-ref')).toBe(before);
+    }
+  });
+
+  for (const rolledBack of [false, true]) test(`tag only after ${rolledBack ? 'rollback' : 'expiry before stable push'} is never retried, even as an ordinary cut`, () => {
+    const { f, ref, ctx, move } = tagged();
+    if (rolledBack) {
+      move();
+      git(f.origin, 'update-ref', 'refs/heads/stable', f.shas['1.0.3']!, ref);
+      f.refresh();
+    }
+    const before = git(f.origin, 'show-ref');
+    expect(planRelease({ ...ctx, ref })).toMatchObject({ ok: false, code: 'REFUSED', message: expect.stringContaining('INCIDENT_PARTIAL') });
+    expect(git(f.origin, 'show-ref')).toBe(before);
+  });
+
+  test('lost stable acknowledgment stops writes; ordinary finish after expiry preserves the evidence and does not move stable twice', () => {
+    const { f, ctx, tag, notes, record, move } = tagged();
+    move();
+    const before = git(f.origin, 'show-ref');
+    const finish = planRelease(ctx);
+    if (!finish.ok) throw new Error(finish.code);
+    expect(finish.plan.stableAt).toBeTrue();
+    expect(finish.plan.notes).toBe(notes + '\n\n' + record + '\n');
+    const writes: string[] = [];
+    const tracked: Git = args => {
+      if (args[0] === 'push' || args[0] === 'tag') writes.push(args[0]);
+      return f.git(args);
+    };
+    expect(cutRelease(finish.plan, { ...ctx, git: tracked, notesDir: f.base }).ok).toBeTrue();
+    expect(writes).toEqual([]);
+    expect(git(f.origin, 'show-ref')).toBe(before);
+    expect(f.state.released.has(tag)).toBeTrue();
+    expect(planRelease(ctx)).toMatchObject({ ok: false, code: 'NOTHING_NEW' });
+  });
+
+  test('historical recovery refuses changed notes, uncertain release state or a rollback after planning', () => {
+    const bad = tagged(true);
+    bad.move();
+    expect(planRelease(bad.ctx)).toMatchObject({ ok: false, code: 'REFUSED', message: expect.stringContaining('release notes differ') });
+    const { f, ctx, tag, ref, move } = tagged();
+    move();
+    const finish = planRelease(ctx);
+    if (!finish.ok) throw new Error(finish.code);
+    const unknown: Gh = args => args[0] === 'api' ? { status: 1, stdout: '', stderr: 'HTTP 503' } : f.gh(args);
+    expect(cutRelease(finish.plan, { ...ctx, gh: unknown, notesDir: f.base }).ok).toBeFalse();
+    git(f.origin, 'update-ref', 'refs/heads/stable', f.shas['1.0.3']!, ref);
+    const before = git(f.origin, 'show-ref');
+    expect(cutRelease(finish.plan, { ...ctx, notesDir: f.base }).ok).toBeFalse();
+    expect(f.state.released.has(tag)).toBeFalse();
+    expect(git(f.origin, 'show-ref')).toBe(before);
+  });
+});
 
 describe('release-cut: the 72-hour floor', () => {
   // Value: protects=Garry's rule that stable moves at most once per 72 h (2026-10-27), measured from the tag time of the release stable points at, with a 3 h

@@ -30,7 +30,24 @@ export interface PrReviewHistory {
   source: 'pr-body';
 }
 
-const roundsOf = (l: ReceiptRun['review_loop']) => l?.passes ?? 0;
+const nonNegInt = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : 0);
+const nonFixRoundsOf = (l: ReceiptRun['review_loop']) => Math.max(0, nonNegInt(l?.rounds) - nonNegInt(l?.fix_checks));
+const roundsOf = (l: ReceiptRun['review_loop']) => Math.max(nonNegInt(l?.passes), nonFixRoundsOf(l));
+const scopedOf = (l: ReceiptRun['review_loop']) => nonNegInt(l?.scoped);
+const fixChecksOf = (l: ReceiptRun['review_loop']) => nonNegInt(l?.fix_checks);
+const fullOf = (l: ReceiptRun['review_loop']) => Math.max(0, roundsOf(l) - scopedOf(l));
+export const PRIOR_HISTORY_RUN = 'prior-branch-history';
+const hasLoopActivity = (l: ReceiptRun['review_loop']) => roundsOf(l) > 0 || fixChecksOf(l) > 0;
+const isStopWithLoop = (e: ReceiptRun) => e.mark === 'stop' && hasLoopActivity(e.review_loop);
+const isPriorWithLoop = (e: ReceiptRun) => e.mark === 'prior' && hasLoopActivity(e.review_loop);
+const isInFlight = (e: ReceiptRun) => e.status === 'started' || isStopWithLoop(e);
+const supersedesLoop = (next: ReceiptRun['review_loop'], prev: ReceiptRun['review_loop']) => {
+  const dr = roundsOf(next) - roundsOf(prev);
+  if (dr !== 0) return dr > 0;
+  const df = fullOf(next) - fullOf(prev);
+  if (df !== 0) return df > 0;
+  return fixChecksOf(next) >= fixChecksOf(prev);
+};
 
 /** Every entry the body records, oldest first: the runs block, then the current receipt. */
 function entries(body: string): ReceiptRun[] {
@@ -38,41 +55,258 @@ function entries(body: string): ReceiptRun[] {
   return [...receiptRuns(body), ...(current && typeof current.head === 'string' ? [receiptRun(current)] : [])];
 }
 
-/**
- * A run's stub and its own receipt at the same head count once (the newer entry stands); entries at different heads always count,
- * so a run id reused across /ship runs never hides their rounds (gstack-evals#406: three receipts of ship-406 read rounds=1).
- */
-export function prReviewHistory(body: string): PrReviewHistory {
-  const all = entries(body).filter(e => !e.mark);
+function reviewedEntries(body: string): { all: ReceiptRun[]; reviewed: Map<string, ReceiptRun>; rechecks: number } {
+  const all = entries(body).filter(e => !e.mark || isStopWithLoop(e) || isPriorWithLoop(e));
   const reviewed = new Map<string, ReceiptRun>();
-  const ordered: Array<ReceiptRun | string> = [];
+  const activeStub = new Map<string, string>();
+  let rechecks = 0;
   all.forEach((e, i) => {
-    if (e.status === 'voided' || e.carry_kind || e.carried_from) { ordered.push(e); return; }
-    const key = typeof e.run === 'string' && e.run ? `run:${runId(e.run)}@${e.head}` : `#${i}`;
-    if (!reviewed.has(key)) ordered.push(key);
+    const rid = typeof e.run === 'string' && e.run ? runId(e.run) : undefined;
+    if (e.status === 'voided') {
+      if (rid && activeStub.has(rid)) {
+        reviewed.delete(activeStub.get(rid)!);
+        activeStub.delete(rid);
+      }
+      return;
+    }
+    if (e.carry_kind === 'recheck') { rechecks++; return; }
+    if (e.carry_kind || e.carried_from) return;
+    if (isPriorWithLoop(e)) {
+      const key = `prior:${rid ?? PRIOR_HISTORY_RUN}`;
+      const existing = reviewed.get(key);
+      if (!existing || supersedesLoop(e.review_loop, existing.review_loop)) reviewed.set(key, e);
+      return;
+    }
+    if (e.status === 'started') {
+      if (rid) {
+        const headKey = `run:${rid}@${e.head}`;
+        const existingAtHead = reviewed.get(headKey);
+        if (existingAtHead) {
+          if (isStopWithLoop(existingAtHead) && supersedesLoop(e.review_loop, existingAtHead.review_loop)) {
+            reviewed.set(headKey, { ...existingAtHead, review_loop: e.review_loop });
+          }
+          return;
+        }
+        const prevKey = activeStub.get(rid);
+        if (prevKey) {
+          const prev = reviewed.get(prevKey)!;
+          if (supersedesLoop(e.review_loop, prev.review_loop)) reviewed.set(prevKey, e);
+          return;
+        }
+        const key = `stub:${rid}#${i}`;
+        activeStub.set(rid, key);
+        reviewed.set(key, e);
+        return;
+      }
+      reviewed.set(`#${i}`, e);
+      return;
+    }
+    if (isStopWithLoop(e)) {
+      let merged: ReceiptRun = e;
+      if (rid && activeStub.has(rid)) {
+        const prevKey = activeStub.get(rid)!;
+        const prev = reviewed.get(prevKey);
+        reviewed.delete(prevKey);
+        activeStub.delete(rid);
+        if (prev && !supersedesLoop(merged.review_loop, prev.review_loop)) {
+          merged = { ...merged, review_loop: prev.review_loop };
+        }
+      }
+      const key = rid ? `run:${rid}@${e.head}` : `#${i}`;
+      const existing = reviewed.get(key);
+      if (existing) {
+        if (isStopWithLoop(existing) && supersedesLoop(merged.review_loop, existing.review_loop)) {
+          reviewed.set(key, merged);
+        }
+        return;
+      }
+      reviewed.set(key, merged);
+      return;
+    }
+    if (rid && activeStub.has(rid)) {
+      const prevKey = activeStub.get(rid)!;
+      if (reviewed.get(prevKey)?.head === e.head) {
+        reviewed.delete(prevKey);
+        activeStub.delete(rid);
+      }
+    }
+    const key = rid ? `run:${rid}@${e.head}` : `#${i}`;
     reviewed.set(key, e);
   });
-  const h: PrReviewHistory = { runs: 0, rounds: 0, full: 0, scoped: 0, fix_checks: 0, rechecks: 0, stubs: 0, heads: new Set(all.map(e => e.head)).size, first_full: null, last_full: null, source: 'pr-body' };
-  for (const item of ordered) {
-    const e = typeof item === 'string' ? reviewed.get(item)! : item;
-    if (e.status === 'voided') continue;
-    if (e.carry_kind === 'recheck') { h.rechecks++; continue; }
-    if (e.carry_kind || e.carried_from) continue;
+  return { all, reviewed, rechecks };
+}
+
+export interface PrPriorTotals {
+  rounds: number;
+  full: number;
+  byHead: Map<string, number>;
+  presentRuns: Set<string>;
+  priorMarkRounds: number;
+  priorMarkFull: number;
+  priorMarkCoveredRuns: string[];
+}
+
+function retirePriorAgainst(
+  prior: ReceiptRun,
+  nonPriors: readonly ReceiptRun[],
+): { rounds: number; full: number; coveredRuns: string[]; retired: number } {
+  const baseR = roundsOf(prior.review_loop);
+  const baseF = fullOf(prior.review_loop);
+  const covRuns = Array.isArray(prior.covered_runs) ? prior.covered_runs.filter((c): c is string => typeof c === 'string' && c.length > 0).map(runId) : [];
+  if (!covRuns.length) return { rounds: baseR, full: baseF, coveredRuns: [], retired: 0 };
+
+  const byRun = new Map<string, { r: number; f: number }>();
+  for (const e of nonPriors) {
+    const r = roundsOf(e.review_loop), f = fullOf(e.review_loop);
+    if (r <= 0 || typeof e.run !== 'string' || !e.run) continue;
+    const k = runId(e.run);
+    const cur = byRun.get(k) ?? { r: 0, f: 0 };
+    cur.r += r; cur.f += f; byRun.set(k, cur);
+  }
+
+  let retiredR = 0, retiredF = 0;
+  const remainingRuns: string[] = [];
+  for (const cid of covRuns) {
+    const avail = byRun.get(cid);
+    if (avail && avail.r > 0) {
+      avail.r--; retiredR++;
+      if (avail.f > 0) { avail.f--; retiredF++; }
+    } else remainingRuns.push(cid);
+  }
+  const rounds = Math.max(0, baseR - retiredR);
+  const full = Math.min(rounds, Math.max(0, baseF - retiredF));
+  return { rounds, full, coveredRuns: remainingRuns, retired: retiredR };
+}
+
+export function otherPrPriorRounds(body: string, excludeRun?: string): PrPriorTotals {
+  const out: PrPriorTotals = { rounds: 0, full: 0, byHead: new Map(), presentRuns: new Set(), priorMarkRounds: 0, priorMarkFull: 0, priorMarkCoveredRuns: [] };
+  if (!body) return out;
+  const { reviewed } = reviewedEntries(body);
+  const nonPriors: ReceiptRun[] = [];
+  const priors: ReceiptRun[] = [];
+  for (const e of reviewed.values()) {
+    if (isPriorWithLoop(e)) priors.push(e);
+    else if (!(excludeRun && sameRun(e.run, excludeRun))) nonPriors.push(e);
+  }
+  for (const e of nonPriors) {
+    const r = roundsOf(e.review_loop);
+    const f = fullOf(e.review_loop);
+    if (r <= 0) continue;
+    out.rounds += r;
+    out.full += f;
+    if (typeof e.run === 'string' && e.run) out.presentRuns.add(runId(e.run));
+    if (typeof e.head === 'string' && e.head) {
+      const h = e.head.toLowerCase();
+      out.byHead.set(h, (out.byHead.get(h) ?? 0) + r);
+    }
+  }
+  for (const e of priors) {
+    const eff = retirePriorAgainst(e, nonPriors);
+    if (eff.rounds <= 0) continue;
+    out.rounds += eff.rounds;
+    out.full += eff.full;
+    out.priorMarkRounds += eff.rounds;
+    out.priorMarkFull += eff.full;
+    out.priorMarkCoveredRuns.push(...eff.coveredRuns);
+  }
+  return out;
+}
+
+export const priorMarker = (o: { head: string; rounds: number; full?: number; run?: string; coveredRuns?: readonly string[] }): ReceiptRun => {
+  const rounds = Math.max(0, Math.floor(o.rounds));
+  const full = Math.min(rounds, Math.max(0, Math.floor(o.full ?? rounds)));
+  const scoped = Math.max(0, rounds - full);
+  const coveredRuns = (o.coveredRuns ?? []).map(runId).filter(Boolean);
+  return {
+    head: o.head,
+    run: o.run ?? PRIOR_HISTORY_RUN,
+    mark: 'prior',
+    review_loop: { passes: 0, blocking_found: 0, deferred: 0, rounds, ...(scoped ? { scoped } : {}) },
+    ...(coveredRuns.length ? { covered_runs: coveredRuns } : {}),
+  };
+};
+
+export function removePriorEntry(body: string, run: string = PRIOR_HISTORY_RUN): string {
+  if (!RUNS_RE.test(body)) return body;
+  const existing = receiptRuns(body);
+  const runs = existing.filter(r => !(r.mark === 'prior' && sameRun(r.run ?? PRIOR_HISTORY_RUN, run)));
+  if (runs.length === existing.length) return body;
+  if (!runs.length) return body.replace(RUNS_RE, '');
+  const kept = keptRuns(runs);
+  const block = '```' + RUNS_FENCE + '\n' + kept.map(r => JSON.stringify(r)).join('\n') + '\n```\n';
+  return body.replace(RUNS_RE, () => block);
+}
+
+export function retirePriorMarkInBody(
+  body: string,
+  landing: { run?: string; head: string; rounds: number; full?: number },
+): string {
+  if (!body || landing.rounds <= 0) return body;
+  const prior = receiptRuns(body).find(r => isPriorWithLoop(r));
+  if (!prior) return body;
+  const { reviewed } = reviewedEntries(body);
+  const nonPriors = [...reviewed.values()].filter(e => !isPriorWithLoop(e) && !(landing.run && sameRun(e.run, landing.run)));
+  const full = Math.min(landing.rounds, Math.max(0, landing.full ?? landing.rounds));
+  const scoped = Math.max(0, landing.rounds - full);
+  const synthetic: ReceiptRun = {
+    head: landing.head,
+    ...(landing.run ? { run: landing.run } : {}),
+    review_loop: { passes: 0, blocking_found: 0, deferred: 0, rounds: landing.rounds, ...(scoped ? { scoped } : {}) },
+  };
+  const eff = retirePriorAgainst(prior, [...nonPriors, synthetic]);
+  if (eff.retired === 0) return body;
+  if (eff.rounds <= 0) return removePriorEntry(body, prior.run ?? PRIOR_HISTORY_RUN);
+  const nextCoveredRuns = landing.run ? eff.coveredRuns.filter(c => !sameRun(c, landing.run)) : eff.coveredRuns;
+  return placeRunEntry(body, priorMarker({
+    head: prior.head,
+    run: prior.run,
+    rounds: eff.rounds,
+    full: eff.full,
+    coveredRuns: nextCoveredRuns,
+  }));
+}
+
+/**
+ * Sums review rounds across receipts, started stubs, stop records, and unreceipted prior-history
+ * markers that carry review_loop counts. Within a run, an active started stub is superseded when
+ * that run writes its stop record or voided stub (even across heads after a fix commit), and
+ * placeReceipt strips a completing run's stub on write. Receipts and stop records key by
+ * (run, head), so an existing receipt never erases a newer stub at a different head and a run id
+ * reused at a different head never hides earlier rounds.
+ */
+export function prReviewHistory(body: string): PrReviewHistory {
+  const { all, reviewed, rechecks } = reviewedEntries(body);
+  const nonPriors = [...reviewed.values()].filter(e => !isPriorWithLoop(e));
+  const activeAll = all.filter(e => !(isPriorWithLoop(e) && retirePriorAgainst(e, nonPriors).rounds <= 0));
+  const h: PrReviewHistory = { runs: 0, rounds: 0, full: 0, scoped: 0, fix_checks: 0, rechecks, stubs: 0, heads: new Set(activeAll.map(e => e.head)).size, first_full: null, last_full: null, source: 'pr-body' };
+  for (const e of reviewed.values()) {
+    if (isPriorWithLoop(e)) {
+      const eff = retirePriorAgainst(e, nonPriors);
+      if (eff.rounds <= 0) continue;
+      const scoped = Math.max(0, eff.rounds - eff.full);
+      h.rounds += eff.rounds; h.scoped += scoped; h.full += eff.full; h.runs++;
+      if (eff.full > 0) { h.first_full ??= e.head; h.last_full = e.head; }
+      continue;
+    }
     const l = e.review_loop;
-    const scoped = l?.scoped ?? 0, full = Math.max(0, (l?.passes ?? 0) - scoped);
-    h.rounds += roundsOf(l); h.scoped += scoped; h.full += full; h.fix_checks += l?.fix_checks ?? 0;
-    if (e.status === 'started') h.stubs++; else h.runs++;
+    const scoped = scopedOf(l), full = fullOf(l);
+    h.rounds += roundsOf(l); h.scoped += scoped; h.full += full; h.fix_checks += fixChecksOf(l);
+    if (isInFlight(e)) h.stubs++; else h.runs++;
     if (full > 0) { h.first_full ??= e.head; h.last_full = e.head; }
   }
   return h;
 }
 
 /**
- * Put one entry in the runs block: a stub replaces the same run's earlier stub, and any other entry is appended.
+ * Put one entry in the runs block: a stub replaces the same run's earlier stub, a prior marker
+ * replaces the matching prior singleton, and any other entry is appended.
  * The receipt, when there is one, is unchanged; a body without one gets the block in its Agent notes section.
  */
 export function placeRunEntry(body: string, entry: ReceiptRun): string {
-  const runs = receiptRuns(body).filter(r => !(entry.status && r.status && sameRun(r.run, entry.run)));
+  const runs = receiptRuns(body).filter(r =>
+    !(entry.status && r.status && sameRun(r.run, entry.run))
+    && !(entry.mark === 'prior' && r.mark === 'prior' && sameRun(r.run ?? PRIOR_HISTORY_RUN, entry.run ?? PRIOR_HISTORY_RUN))
+  );
   const [placed] = keptRuns([JSON.parse(JSON.stringify(entry)) as ReceiptRun]);
   if (entry.mark && keptRuns(runs).some(r => JSON.stringify(r) === JSON.stringify(placed))) return body;
   const kept = keptRuns([...runs, placed!]);
@@ -92,11 +326,19 @@ export const runStub = (o: { head: string; run: string; status: 'started' | 'voi
   ({ head: o.head, run: o.run, status: o.status, review_loop: o.loop });
 
 /**
- * A stop record (GST-2968): the review a /ship run stopped on, written by gstack-ship-receipt stop when the plan prints NEXT: stop.
- * head is the commit that review read, tree its tree; the review row bound to it (lib/ship-stop.ts). Markers count no round and
- * are never trimmed; a grant marker from a run before GST-3562 part 4 (a claimed round grant) stays readable and counts nothing.
+ * A stop record: the review a /ship run stopped on, written by gstack-ship-receipt stop when the plan prints NEXT: stop.
+ * head is the commit that review read, tree its tree, and review_loop preserves the run's review counts when present so
+ * stopped runs without a separate stub still count in prReviewHistory. Markers are never trimmed; legacy stop markers
+ * without review_loop and non-stop markers (abandoned, legacy grant) stay readable and count nothing.
  */
-export const stopMarker = (o: { head: string; tree: string; run: string; at?: string }): ReceiptRun => ({ head: o.head, run: o.run, mark: 'stop', tree: o.tree, at: o.at ?? new Date().toISOString() });
+export const stopMarker = (o: { head: string; tree: string; run: string; at?: string; review_loop?: ShipReceipt['review_loop'] }): ReceiptRun => ({
+  head: o.head,
+  run: o.run,
+  mark: 'stop',
+  tree: o.tree,
+  at: o.at ?? new Date().toISOString(),
+  ...(o.review_loop ? { review_loop: o.review_loop } : {}),
+});
 /** gstack-ship-run abandon's entry (GST-3260): who ended a run that stopped working, and why, at the head it was abandoned on. */
 export const abandonMarker = (o: { head: string; run: string; by: string; reason: string }): ReceiptRun => ({ head: o.head, run: o.run, mark: 'abandoned', by: o.by, reason: o.reason });
 /** The newest receipt a run id already wrote, in the runs block or current: a run id names one /ship run (gstack-evals#406). */
@@ -104,6 +346,90 @@ export const receiptedRun = (body: string, run: string) => entries(body).filter(
 
 /** The rows a /ship stop can follow: a full pass or a Step 11 voice (#4591 stopped on its voices); a legacy fix-check row too. */
 const STOP_READERS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review']);
+const STOP_LOOP_SKILLS = new Set(['review', 'review-late-defer', 'review-fix-check', 'adversarial-review', 'edge-case-audit']);
+const REVIEW_SCOPES = new Set(['frozen', 'diff-plus-blocking', 'all']);
+
+/**
+ * When a review-log row started: the logger's own `review_binding.started_at` first, then `timestamp`.
+ * Mirrors `rowTime` in `lib/review-scope.ts` without pulling `review-brief` -> `scripts/` into installed `lib/`.
+ */
+export function stopRowTime(row: Record<string, any>): number {
+  for (const value of [row?.review_binding?.started_at, row?.timestamp]) {
+    const ms = typeof value === 'string' ? Date.parse(value) : NaN;
+    if (Number.isFinite(ms)) return ms;
+  }
+  return NaN;
+}
+
+const stopFindingId = (f: Record<string, any>) => {
+  if (typeof f.ledger_id === 'string' && f.ledger_id) return f.ledger_id;
+  if (typeof f.fingerprint === 'string' && f.fingerprint) return f.fingerprint;
+  return `${String(f.path ?? '?')}:${String(f.line ?? '')}:${String(f.category ?? '')}`;
+};
+
+const stopRowKey = (r: Record<string, any>) => JSON.stringify([
+  r.skill,
+  r.pass ?? null,
+  r.commit_full ?? r.commit ?? '',
+  (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? stopFindingId(f) : '')).sort(),
+]);
+
+/**
+ * Pure row-based review_loop summary for `gstack-ship-receipt stop`: mirrors `summarizeReviewLoop(rows, since)`
+ * with the same `stopRowTime` boundary and row dedup, without importing `lib/review-scope.ts` (which pulls
+ * `scripts/resolvers/` unavailable in installed `~/.claude/skills/gstack/` trees).
+ */
+export function stopReviewLoop(rows: readonly Record<string, any>[], since: string): NonNullable<ShipReceipt['review_loop']> {
+  const sinceMs = Date.parse(since);
+  const inRun = (r: Record<string, any>) => r && r.via === 'ship' && STOP_LOOP_SKILLS.has(r.skill)
+    && Number.isFinite(stopRowTime(r)) && (!Number.isFinite(sinceMs) || stopRowTime(r) >= sinceMs);
+  const deduped = new Map<string, Record<string, any>>();
+  for (const [i, r] of rows.filter(inRun).entries()) {
+    const key = r.commit_full || r.commit ? stopRowKey(r) : `#${i}`;
+    if (deduped.has(key)) deduped.delete(key);
+    deduped.set(key, r);
+  }
+  const loopRows = [...deduped.values()];
+  const passes = loopRows.filter(r => r.skill === 'review');
+  const scoped = passes.filter(r => r.scope === 'scoped').length;
+  const fixChecks = loopRows.filter(r => r.skill === 'review-fix-check').length;
+  const isRank4 = (s: unknown) => {
+    if (typeof s !== 'string') return false;
+    const k = s.trim().replace(/^\[|\]$/g, '').toLowerCase();
+    return k === 'critical' || k === 'p0';
+  };
+  const rowBlocks = (f: Record<string, any>) =>
+    f.blocking === true || (f.blocking === undefined && f.advisory !== true && isRank4(f.severity) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no');
+  const seen = new Map<string, { classified: boolean; blocks: boolean }>();
+  const deferred = new Set<string>(), noted = new Set<string>(), fixed = new Set<string>();
+  let scope: string | undefined;
+  for (const row of loopRows) {
+    if (typeof row.review_scope === 'string' && REVIEW_SCOPES.has(row.review_scope)) scope = row.review_scope;
+    for (const f of Array.isArray(row.findings) ? row.findings : []) {
+      if (!f || typeof f !== 'object') continue;
+      const id = stopFindingId(f);
+      const prior = seen.get(id);
+      const classified = typeof f.blocking === 'boolean';
+      const blocks = classified ? f.blocking : prior?.classified ? prior.blocks : !!prior?.blocks || rowBlocks(f);
+      seen.set(id, { classified: classified || !!prior?.classified, blocks });
+      if (f.action === 'deferred') deferred.add(id);
+      if (f.action === 'noted') noted.add(id);
+      if (f.action === 'fixed' || f.action === 'auto-fixed') fixed.add(id);
+    }
+  }
+  const blockingFound = [...seen.values()].filter(s => s.blocks).length;
+  return {
+    passes: passes.length,
+    blocking_found: blockingFound,
+    deferred: deferred.size,
+    rounds: passes.length,
+    ...(noted.size ? { noted: noted.size } : {}),
+    ...(fixed.size ? { fixed: fixed.size } : {}),
+    ...(scope ? { scope } : {}),
+    ...(fixChecks ? { fix_checks: fixChecks } : {}),
+    ...(scoped ? { scoped } : {}),
+  };
+}
 
 /**
  * The stop record for the newest via:ship reading row of this run (at or after since): a full pass, a fix-check or a Step 11 voice,
@@ -113,7 +439,7 @@ const STOP_READERS = new Set(['review', 'review-fix-check', 'adversarial-review'
  */
 export function stopFrom(rows: readonly Record<string, any>[], since: string, o: { treeOf: (commit: string) => string | undefined; onHead: (commit: string) => boolean }): { ok: true; head: string; tree: string } | { ok: false; why: string } {
   const sinceMs = Date.parse(since);
-  const row = rows.filter(r => r && r.via === 'ship' && STOP_READERS.has(r.skill) && (!Number.isFinite(sinceMs) || Date.parse(r.timestamp) >= sinceMs)).at(-1);
+  const row = rows.filter(r => r && r.via === 'ship' && STOP_READERS.has(r.skill) && Number.isFinite(stopRowTime(r)) && (!Number.isFinite(sinceMs) || stopRowTime(r) >= sinceMs)).at(-1);
   if (!row) return { ok: false, why: `no via:ship review row at or after ${since}` };
   const b = row.review_binding, head = typeof row.commit_full === 'string' ? row.commit_full.toLowerCase() : '';
   if (row.completed !== true) return { ok: false, why: 'the stopping review is not complete (a reader is missing)' };

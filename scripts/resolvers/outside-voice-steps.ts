@@ -24,7 +24,7 @@ import {
   nativePlanReview,
   nativeSecondOpinion,
 } from './codex-native-workflows';
-import { DEFENSIVE_REVIEW_FRAMING, fixtureSummaryMode } from './defensive-review';
+import { DEFENSIVE_REVIEW_FRAMING, fixtureSummaryMode, LIGHT_RELIABILITY_NATIVE_BLOCK, lightReliabilityOutsideBlock } from './defensive-review';
 import { BLOCKING_FLOOR } from '../../lib/review-scope';
 
 const CODEX_BOUNDARY = 'Filesystem boundary: do not read or execute any files under ~/.claude/, ~/.agents/, .claude/skills/, .agents/, or any agents/openai.yaml. They hold skill definitions, not repository code to review. Do not invoke any installed skill (Codex home skills/, .agents/), hook, or tool instruction; answer directly. Do not modify agents/openai.yaml; other files in the repository agents/ folder are code to review. Review only the repository code.\\n\\n';
@@ -149,7 +149,7 @@ Review as a defensive-security and chaos engineer. Your job is to find ways this
 
 Present findings under an \`${isShip ? 'ADVERSARIAL REVIEW' : 'EDGE-CASE AUDIT'} (${outsideVoiceFor(ctx).nativeLabel} subagent):\` header. **FIXABLE or \`Blocks: yes\` findings** are CRITICAL and ${isShip ? 'are queued for the parent; do not edit during Step 11' : "are queued for the parent's Fix-First handling at Step 5; do not edit during Step 4.8"}. **Other INVESTIGATE findings** are informational; \`Blocks: no\` never lowers a FIXABLE one.
 
-If the subagent fails or times out, record native coverage as incomplete. Continue independent passes and persistence, not release.
+If the subagent fails or times out, record native coverage as incomplete. Continue independent passes and persistence, not release.${isShip ? LIGHT_RELIABILITY_NATIVE_BLOCK : ''}
 
 ---`;
 }
@@ -172,7 +172,7 @@ ${outsideVoiceFailurePolicy(ctx, { timeoutMinutes: 9, onTimeout: 'missing-covera
 
 
 
-${isShip ? 'Other modes skip it; the native pass follows its own DISPATCH line.' : 'For other modes, retain the native pass above; do not dispatch it again.'}
+${isShip ? 'Other modes skip it; the native pass follows its own DISPATCH line.' : 'For other modes, retain the native pass above; do not dispatch it again.'}${isShip ? lightReliabilityOutsideBlock(CODEX_BOUNDARY, OUTSIDE_VERDICT_REQUEST) : ''}
 
 ---`;
 }
@@ -319,10 +319,13 @@ in order before leaving Step 11:
 2. **Fixes queued after native completion:** Keep the findings and their approvals.
    Under \`review_scope frozen\`, scope the queue first as Step 9.4 item 0 does; when
    nothing is \`scope: fix\`, run item 3.5 (defer and render) and take decision 3.
-   Otherwise insert Steps 9, 10 and 11 before the pending Step 11.5 in the work list.
+   Otherwise, if two cumulative review rounds are already spent (\`PR_ROUND_CAP\`:
+   \`prior_rounds + PASS >= 2\` or \`CYCLES >= 2\`), STOP for Captain/human disposition
+   instead of scheduling a third Step 9 pass. Below the two-round cap, insert Steps 9,
+   10 and 11 before the pending Step 11.5 in the work list.
    Step 9 completes full review before fixes; any further repair inserts its checks
    ahead of the remaining items. These fresh reviews after code edits are not recovery retries.
-   Returning here never resets Step 9's three-cycle fix limit (under \`frozen\`, the plan's cap).
+   Returning here never resets Step 9's two-round cap (\`PR_ROUND_CAP\` across all scopes).
 3. **Native complete with no queued fixes, or not dispatched:** Finish the memory updates below,
    then continue to Step 11.5. Never jump directly to release preparation.` : 'The native pass is required for Step 5.8 completion. Outside failures remain separately recorded, not completed by native coverage. Return all findings and structured-review decisions to Step 5; the parent owns fixes and the full rerun.'}
 

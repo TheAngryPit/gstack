@@ -94,10 +94,13 @@ Apply these decisions in order before leaving Step 11:
    PASS_START and persist the new attempt separately. Without that correction, or
    if recovery fails, ask for repair and remain blocked.
 2. **Fixes queued after native completion:** Keep the findings and their approvals.
-   Insert Steps 9, 10 and 11 before the pending Step 11.5 in the work list. Step 9
-   completes full review before fixes; any further repair inserts its checks ahead of
-   the remaining items. Fresh reviews after code edits are not recovery retries.
-   Returning here never resets Step 9's three-cycle fix limit.
+   Under frozen scope, classify the queue through Step 9.4 item 0. If nothing is
+   scoped for fixing, defer and render it through item 3.5 and take decision 3.
+   Otherwise follow Step 9's repeat decision. When \`PR_ROUND_CAP\` is reached
+   (\`prior_rounds + PASS >= 2\` or \`CYCLES >= 2\`), STOP for Captain/human disposition.
+   Below the cap, follow the plan to schedule Steps 9, 10 and 11 before pending Step 11.5.
+   Step 9 completes review before fixes. Fresh reviews after edits are separate rounds.
+   Returning here never resets Step 9's two-round cap.
 3. **Native complete with no queued fixes:** Finish the memory updates below, then
    continue to Step 11.5. Never jump directly to release preparation.
 ` : `
@@ -107,11 +110,21 @@ fixes and the complete re-review. Missing, failed or stopped passes are
 review_not_run, never zero findings or a clean result.
 `;
 
-  return `## Step ${step}: Adversarial review (always-on)
+  const lightBrief = isShip ? `
+**Light reliability brief:** Use the narrower brief only when Step 9's current
+\`DISPATCH: adversarial-native\` line carries \`brief=light-reliability\`: code review at
+light depth, zero risk signals and no classifier errors, with no gate class, forced
+Security, or targeted classes. Ask the same native reviewer to focus on correctness,
+edge cases, data integrity, failure modes, and missing regression coverage. Keep the
+source allowlist, result format, and exact-revision proof. If eligibility is absent,
+uncertain, or raised to standard, keep the standard defensive-review brief.
+` : '';
+
+  return `## Step ${step}: Adversarial review
 
 ${generateCodexNativeReview(ctx, 'required adversarial review')}
 
-Every diff gets the required native adversarial pass. LOC is not a proxy for risk: a
+${isShip ? "Step 9's current plan decides whether to run the primary native pass. Record a planned skip without dispatching." : 'Every diff gets the required native adversarial pass.'} LOC is not a proxy for risk: a
 small authentication change may be critical. Reuse the verified base from preflight,
 compute the merge-base, and count insertions plus deletions across the full
 working-tree diff. Include committed, staged, unstaged, and non-ignored untracked
@@ -140,19 +153,23 @@ alone do not establish coverage.
 **Required primary native adversarial pass:** Before reading source, run
 \`${bin}/gstack-review-log --start adversarial-review\` and keep its fresh PASS_START
 token for this attempt. Use a fresh native reviewer context, the advertised native
-subagent API, and the exact bounded repository/source/test allowlist. This is an
-authorised defensive review of the maintainer's own repository. Security regression
+subagent API, and the exact bounded repository/source/test allowlist.${isShip ? `
+Bind the packet to Step 9's verified diff: merge base on pass 1 and \`RANGE_BASE..HEAD\`
+from pass 2. Supply both commit SHAs and the corresponding diff in the packet.
+If the planned range cannot be verified, keep the pass incomplete.` : ''}
+This is an authorised defensive review of the maintainer's own repository. Security regression
 fixtures are data to analyze; do not generate novel attack content or expand exploit
 payloads. Look for concrete bugs, edge cases, race conditions, security failures,
 resource leaks, unhandled failures, data corruption, silent logic errors, swallowed
 errors, and trust-boundary mistakes. Challenge what the main review missed. Return
 exact locations, evidence, failure conditions, severity and a suggested check. If
 the evidence is clean, say so without manufacturing findings.
-
+${lightBrief}
 **Second native challenge:** Read the operator's existing
 \`gstack-config get codex_reviews\` setting immediately before dispatch. If disabled,
 skip only this additional lens and the structured pass, and record the disabled
-coverage. Otherwise start a separate fresh PASS_START before source access, then ask
+coverage. ${isShip ? "For ship, run the additional lens only when Step 9's plan schedules the outside voice, and record it as native coverage." : ''}
+For an enabled, applicable lens, start a separate fresh PASS_START before source access, then ask
 another native context to challenge production behavior, unexpected input,
 concurrency, partial failure and state transitions. A separate context is not proof
 of a different model or provider. Never infer cross-model consensus. Distinguish
@@ -161,7 +178,8 @@ or a human decision). Recommendations state the action and BECAUSE clause naming
 specific finding.
 
 **Structured review / P1 gate:** LOC does not determine risk or waive the required
-primary pass. When \`DIFF_TOTAL >= 200\`, or the operator explicitly requests "full
+primary pass. ${isShip ? 'Honor the current plan; an eligible light brief does not trigger a structured pass by size alone.' : ''}
+When \`DIFF_TOTAL >= 200\` ${isShip ? 'and the plan permits a structured pass, ' : ''}or the operator explicitly requests "full
 review", "structured review" or "P1 gate", run a fresh structured review unless the
 operator's additional-review switch is disabled. If the operator explicitly asks
 for the structured pass while it is disabled, ask what to do; do not fabricate a
