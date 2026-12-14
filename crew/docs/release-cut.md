@@ -293,6 +293,19 @@ feature that misbehaves, say) waits for the floor; an affected install can
 follow main meanwhile (`gstack-config set update_channel main`) and the next
 scheduled cut brings it back.
 
+### incident-partial
+
+The one-time workflow recovery cut was used for v1.111.2.0 and has been
+retired. The ordinary schedule, waiting periods and exceptions still apply.
+
+`INCIDENT_PARTIAL` means the historical tag, stable or release notes do not
+match, or the release state cannot be confirmed. Stop and reconcile them.
+Never recreate the tag or move stable to retry a cut, including after a
+[rollback](#rolling-stable-back). Only if stable and the annotated tag still
+point to the same commit and the GitHub Release is missing can the ordinary
+cut finish it. It checks the original notes digest and preserves the tag's
+audit line without touching either ref.
+
 ## Security releases
 
 A security fix is one of the two exceptions to the floor (the other is a

@@ -153,10 +153,18 @@ describe('original source to native obligations', () => {
         'status:"unavailable"',
         'Fixes queued after native completion',
         'pending Step 11.5',
-        "never resets Step 9's three-cycle fix limit",
+        "never resets Step 9's two-round cap",
+        'prior_rounds + PASS >= 2',
+        'STOP for Captain/human disposition',
+        'brief=light-reliability',
+        'zero risk signals and no classifier errors',
+        'keep the standard defensive-review brief',
         'Native complete with no queued fixes',
       ]) expect(shipAdversarial).toContain(clause);
-      expect(shipAdversarial).not.toMatch(/Agent tool|subagent_type|claude -p|codex exec/);
+      expect(shipAdversarial).not.toMatch(/Agent tool|subagent_type|claude -p|codex exec|three-cycle/);
+      const shipArmy = rendered('ship', 'sections/review-army.md');
+      expect(shipArmy).toContain('brief=light-reliability');
+      expect(shipArmy).toContain('zero risk signals and no classifier errors');
 
       const review = rendered('review');
       for (const clause of ['Native second-opinion modes', 'exactly ONE mode', 'GATE FAIL', 'logical gaps', 'Recommendation:']) expect(review).toContain(clause);
