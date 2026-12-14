@@ -157,6 +157,8 @@ describe('original source to native obligations', () => {
         'prior_rounds + PASS >= 2',
         'STOP for Captain/human disposition',
         'brief=light-reliability',
+        '`RANGE_BASE..HEAD`',
+        'Supply both commit SHAs and the corresponding diff in the packet',
         'zero risk signals and no classifier errors',
         'keep the standard defensive-review brief',
         'Native complete with no queued fixes',

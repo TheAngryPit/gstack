@@ -153,8 +153,11 @@ alone do not establish coverage.
 **Required primary native adversarial pass:** Before reading source, run
 \`${bin}/gstack-review-log --start adversarial-review\` and keep its fresh PASS_START
 token for this attempt. Use a fresh native reviewer context, the advertised native
-subagent API, and the exact bounded repository/source/test allowlist. This is an
-authorised defensive review of the maintainer's own repository. Security regression
+subagent API, and the exact bounded repository/source/test allowlist.${isShip ? `
+Bind the packet to Step 9's verified diff: merge base on pass 1 and \`RANGE_BASE..HEAD\`
+from pass 2. Supply both commit SHAs and the corresponding diff in the packet.
+If the planned range cannot be verified, keep the pass incomplete.` : ''}
+This is an authorised defensive review of the maintainer's own repository. Security regression
 fixtures are data to analyze; do not generate novel attack content or expand exploit
 payloads. Look for concrete bugs, edge cases, race conditions, security failures,
 resource leaks, unhandled failures, data corruption, silent logic errors, swallowed

@@ -163,8 +163,11 @@ native capacity and task authority; otherwise use bounded batches, not invented 
 
 The parent prepares each packet: the FULL selected specialist checklist, stack context,
 relevant approved pitfall learnings (search at most 5 for the specialist domain), and
-the exact merge-base diff plus relevant source/test context. Exclude unrelated/private
-material; do not pass shell commands for a tool-less reviewer to execute. Declare any
+the exact diff plus relevant source/test context.${ctx.skillName === 'ship' ? `
+The first pass uses the verified merge base. From pass 2, resolve \`RANGE_BASE\` to its
+commit SHA and supply the \`RANGE_BASE..HEAD\` diff and both revisions in the packet.
+If the planned range cannot be verified, keep specialist coverage incomplete.` : ' Use the verified merge-base diff.'}
+Exclude unrelated/private material; do not pass shell commands for a tool-less reviewer to execute. Declare any
 truncation. Ask each specialist to apply its checklist to that supplied evidence.
 Use bounded read-only source inspection for checklist criteria requiring cross-file
 tracing; provide exact approved roots/paths. Packet-only is allowed only if the packet
