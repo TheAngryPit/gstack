@@ -1,3 +1,4 @@
+import { openClawTemplate } from './openclaw-native';
 import type { TemplateContext } from './types';
 import { adaptAutoplan } from './autoplan';
 import { replaceBlock } from './native-template-utils';
@@ -19,6 +20,10 @@ cancellation is uncertain, pause and report it. Native refusals remain binding.`
 
 /** Adapt dispatch at the source-template seam; all other hosts keep original bytes. */
 export function adaptNativeTemplate(text: string, ctx: TemplateContext, source: string): string {
+  if (ctx.host === 'openclaw') {
+    if (ctx.skillName === 'autoplan') return adaptAutoplan(text, ctx, source.replaceAll('\\', '/')).replaceAll(/\bCodex\b/g, 'OpenClaw');
+    return openClawTemplate(text, ctx, source);
+  }
   if (ctx.host !== 'codex') return text;
   // `path.relative()` uses backslashes on Windows. Normalize the source key
   // before matching host-specific template paths so the same Codex adapters

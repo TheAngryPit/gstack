@@ -1,0 +1,15 @@
+{
+  "id": "gstack-guard",
+  "name": "Gstack Guard",
+  "description": "Check shell commands and direct file edits using an operator-selected gstack installation.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["root", "stateRoot", "agents"],
+    "properties": {
+      "root": {"type":"string","minLength":1},
+      "stateRoot": {"type":"string","minLength":1},
+      "agents": {"type":"array","minItems":1,"items":{"type":"string","minLength":1}}
+    }
+  }
+}

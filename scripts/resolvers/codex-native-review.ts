@@ -1,3 +1,4 @@
+import { reviewer } from './openclaw-native';
 import type { TemplateContext } from './types';
 
 /** Independent context, not an extra provider or a filesystem sandbox. */
@@ -5,6 +6,7 @@ export function generateCodexNativeReview(ctx: TemplateContext, purpose: string)
   const optional = purpose.startsWith('optional')
     ? 'This review is optional. If the operator has not already requested it, offer it once using the native decision capability. If declined, record review_not_run (operator declined) and continue without claiming reviewer findings.\n\n'
     : '';
+  if (ctx.host === 'openclaw') return optional + reviewer;
   return `## Codex independent review: ${purpose}
 
 ${optional}Use a fresh native reviewer for ${ctx.skillName}. This replaces the legacy

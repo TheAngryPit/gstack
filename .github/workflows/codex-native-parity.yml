@@ -27,6 +27,6 @@ jobs:
           bun run typecheck
           bun run typecheck:test
       - name: Verify native Codex parity against pinned upstream
-        run: bun test test/codex-native-parity.test.ts test/codex-native-source-parity.test.ts test/codex-native-complete-output.test.ts test/codex-section-loading.test.ts
+        run: bun test test/openclaw-guard.test.ts test/codex-native-parity.test.ts test/codex-native-source-parity.test.ts test/codex-native-complete-output.test.ts test/codex-section-loading.test.ts
       - name: Generate every host without installing
         run: bun run gen:skill-docs --host all --out-dir "$RUNNER_TEMP/gstack-render"

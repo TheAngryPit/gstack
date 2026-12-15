@@ -10,6 +10,7 @@
  * Shipped as Release 2 of the self-learning roadmap (SELF_LEARNING_V0.md).
  */
 import type { TemplateContext } from './types';
+import { reviewer } from './openclaw-native';
 import { generateCodexNativeReview } from './codex-native-review';
 import { CC_BACKGROUND_DEFAULT_SINCE, FOREGROUND_IF_AVAILABLE, BACKGROUND_RECOVERY } from './constants';
 import { learningsCapture, LEARNINGS_VERDICT } from './learnings';
@@ -146,9 +147,9 @@ function diffBase(ctx: TemplateContext): string {
 }
 
 function generateSpecialistDispatch(ctx: TemplateContext): string {
-  if (ctx.host === 'codex') return `### Dispatch native specialists
+  if (ctx.host === 'codex' || ctx.host === 'openclaw') return `### Dispatch native specialists
 
-${generateCodexNativeReview(ctx, 'specialist review army')}
+${ctx.host === 'openclaw' ? reviewer : generateCodexNativeReview(ctx, 'specialist review army')}
 Use the selection and adaptive gating above unchanged.${ctx.skillName === 'ship' ? `
 Use a light reliability checklist only when Step 9's current specialist dispatch
 carries \`brief=light-reliability\`: code review at light depth, zero risk signals and no classifier errors,
@@ -409,7 +410,7 @@ function generateRedTeam(ctx: TemplateContext): string {
   const isShip = ctx.skillName === 'ship';
   const stepMerge = isShip ? '9.2' : '4.6';
   const fixFirstRef = isShip ? 'Step 9.3 dedup, then Step 9.4 Fix-First' : 'Step 5 Fix-First';
-  if (ctx.host === 'codex') return `### Red Team dispatch (conditional)
+  if (ctx.host === 'codex' || ctx.host === 'openclaw') return `### Red Team dispatch (conditional)
 
 **Activation:** Only if DIFF_LINES > 200 OR any specialist produced a CRITICAL finding.
 
@@ -419,9 +420,9 @@ findings from Step ${stepMerge}, and the exact approved diff plus relevant sourc
 evidence. Exclude unrelated/private material and credentials. Do not ask the reviewer
 to run shell commands or read outside the exact authorised paths.
 
-Dispatch one fresh native reviewer through the API advertised by this Codex session.
+${ctx.host === 'openclaw' ? reviewer : `Dispatch one fresh native reviewer through the API advertised by this Codex session.
 Preserve the selected main model and effort; when the API is
-\`collaboration.spawn_agent\`, use \`fork_turns: "none"\` and omit unselected overrides.
+\`collaboration.spawn_agent\`, use \`fork_turns: "none"\` and omit unselected overrides.`}
 Ask it to find cross-cutting concerns, integration boundary issues and failure modes
 missed by the specialist findings. Require the existing JSON finding schema with
 \`specialist:"red-team"\`; a successful \`NO FINDINGS\` is a completed empty result.

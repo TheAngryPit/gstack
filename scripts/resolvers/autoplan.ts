@@ -4,7 +4,7 @@ import { replaceBlock } from './native-template-utils';
 
 /** Preserve the current phase gates and criteria; replace only external transport. */
 export function adaptAutoplan(text: string, ctx: TemplateContext, source: string): string {
-  if (ctx.host !== 'codex') return text;
+  if (ctx.host !== 'codex' && ctx.host !== 'openclaw') return text;
 
   if (source.endsWith('/intake-and-preflight.md.tmpl')) {
     text = replaceBlock(text, '## Filesystem Boundary — {{OUTSIDE_LABEL}} Prompts', '## Phase 0: Intake + Restore Point',
@@ -95,8 +95,8 @@ authorization. Record model guidance and proceed through the existing review gat
     .replaceAll('Claude Code', 'Codex');
 
   text = text.replace(invocation, `Dispatch a second fresh native Codex reviewer for the ${phase} challenge.
-Use the advertised API and native wait mechanism; if collaboration.spawn_agent is
-available, set fork_turns: "none". Preserve the main model and effort, and do not
+${ctx.host === 'openclaw' ? 'Use sessions_spawn.' : `Use the advertised API and native wait mechanism; if collaboration.spawn_agent is
+available, set fork_turns: "none".`} Preserve the main model and effort, and do not
 launch a duplicate or switch providers.
 
 ${generateCodexNativeReview(ctx, `autoplan ${phase} challenge`)}
