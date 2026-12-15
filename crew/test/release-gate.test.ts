@@ -8,19 +8,23 @@
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { bunIsolationArgs } from '../../lib/bun-isolation';
 import {
-  CLOCK_SKEW_MARGIN_MS, DISPATCH_CONFIRMATION_WINDOW_MS, MAX_RELEASE_ATTEMPTS, MAX_RUN_PAGES, MIN_INDEXING_DELAY_MS, OPEN_GATE_CADENCES, RELEASE_TRIAL_RESERVATION_USD, RUNS_PER_PAGE,
-  activeHold, bisectGate, classifyRun, findRunByNonce, gateStatus, loadReleaseGate, narrow, parseReport, planPrefixes, releaseRecords, runGate,
+  CLOCK_SKEW_MARGIN_MS, DISPATCH_CONFIRMATION_WINDOW_MS, MAX_RELEASE_ATTEMPTS, MAX_RUN_PAGES, MIN_INDEXING_DELAY_MS, OPEN_GATE_CADENCES, RELEASE_NOTES_BATCH_MAX_OIDS, RELEASE_TRIAL_RESERVATION_USD, RUNS_PER_PAGE,
+  activeHold, bisectGate, classifyRun, findRunByNonce, gateStatus, listUnstampedFragments, loadReleaseGate, loadReleaseGatePolicy, narrow, parseReport, planPrefixes, releaseRecords, runGate, verifyReleaseStampCommit,
   type GateEnv, type Run,
 } from '../lib/release-gate';
+import { BACKSTOP_CHECK, FLOOR_HOURS, REQUIRED_CHECK, cutRelease, planRelease, type Gh as CutGh } from '../scripts/release-cut';
+import { ciRest } from '../../test/helpers/ci-attempts-fixture';
 import { RELEASE_GATE_SCHEDULE_HOURS, releaseGateErrors, type ReleaseGatePolicy } from '../../lib/release-gate-policy';
 import { RELEASE_GATE_KEY_VERSION, validatePolicy } from '../../lib/ship-policy';
-import { NOTES_REF, persist, repoIdentity, type PrefixResult, type ReleaseRecord } from '../lib/ship-queue-train-record';
-import { gitIn } from '../scripts/train-gate';
+import { NOTES_REF, fetchNotes, forgetNotes, noteName, persist, repoIdentity, type PrefixResult, type ReleaseRecord } from '../lib/ship-queue-train-record';
+import { gitIn, type Git } from '../scripts/train-gate';
 
 const ROOT = path.resolve(import.meta.dir, '..', '..');
 const GATE: ReleaseGatePolicy = { cadence_hours: 8, gate_workflow: 'evals.yml', branch: 'main', stable_ref: 'stable', check_name: 'main-backstop', on_red: 'hold-release', bisect_spend_cap_usd: 40 };
@@ -82,7 +86,7 @@ function fakeGh(onDispatch: (inputs: Record<string, string>, ref: string) => Out
     }
     return { status: 1, stdout: '', stderr: 'unexpected gh ' + args.join(' ') };
   };
-  return { gh, runs, dispatches };
+  return { gh, runs, dispatches, artifacts };
 }
 
 const report = (verdict: 'GREEN' | 'RED', failed: string[] = [], cost = '37.40') => ({ 'report-verdict-a1': { 'report.txt': [
@@ -93,10 +97,10 @@ const report = (verdict: 'GREEN' | 'RED', failed: string[] = [], cost = '37.40')
 ].join('\n') } });
 const green = (flaky: string[] = []): Outcome => ({ conclusion: 'success', artifacts: { ...report('GREEN'), ...(flaky.length ? { 'flake-records-a1': { 'flake-records.jsonl': flaky.map(c => JSON.stringify({ schema: 1, kind: 'gate-flake', case: c })).join('\n') } } : {}) } });
 
-function envFor(f: ReturnType<typeof fixture>, gh: (args: string[]) => { status: number; stdout: string; stderr: string }, shiftHours = 0): GateEnv {
+function envFor(f: { work: string }, gh: (args: string[]) => { status: number; stdout: string; stderr: string }, shiftHours = 0): GateEnv {
   return { repo: 'o/r', repoRoot: f.work, remote: 'origin', gh, git: gitIn(f.work), now: () => Date.now() + shiftHours * 3_600_000, sleep: () => {}, random: () => 'abc123', pollMs: 1, deadline: Date.now() + 3_600_000 };
 }
-const records = (f: ReturnType<typeof fixture>) => {
+const records = (f: { work: string }) => {
   git(f.work, 'fetch', '-q', 'origin', '+' + NOTES_REF + ':' + NOTES_REF);
   const r = releaseRecords(gitIn(f.work), repoIdentity(f.work).key);
   expect(r.ok, r.ok ? '' : r.error).toBe(true);
@@ -257,7 +261,7 @@ describe('release gate: run', () => {
     const redBlob = noteLines.map(l => l.split(' ')[0]!).find(b => git(f.work, 'cat-file', 'blob', b).includes('"kind":"release"'))!;
     expect(redBlob).toMatch(/^[0-9a-f]{40}$/);
 
-    const failList = (args: string[]) => (args[0] === 'notes' && args.includes('list') ? { ok: false, out: 'fatal: corrupt notes tree' } : baseGit(args));
+    const failList: Git = (args, opts) => (args[0] === 'notes' && args.includes('list') ? { ok: false, out: 'fatal: corrupt notes tree' } : baseGit(args, opts));
     expect(releaseRecords(failList, key)).toEqual({ ok: false, error: 'cannot list ' + NOTES_REF + ': fatal: corrupt notes tree' });
     const fakeAfter = fakeGh(() => green());
     const listEnv: GateEnv = { ...envFor(f, fakeAfter.gh), git: failList };
@@ -271,8 +275,21 @@ describe('release gate: run', () => {
     expect(statusList.lines.some(l => l.startsWith('HOLD: none'))).toBe(false);
     expect(fakeAfter.dispatches).toHaveLength(0);
 
-    const failCat = (args: string[]) => (args[0] === 'cat-file' && args[1] === 'blob' && args[2] === redBlob ? { ok: false, out: 'fatal: missing blob object' } : baseGit(args));
-    expect(releaseRecords(failCat, key)).toEqual({ ok: false, error: 'cannot read note ' + redBlob.slice(0, 12) + ' in ' + NOTES_REF + ': fatal: missing blob object' });
+    const failCat: Git = (args, opts) => {
+      if (args[0] === 'cat-file' && args.includes('--batch')) {
+        const oids = (opts?.input ?? '').split('\n').filter(Boolean);
+        const chunks = oids.map(oid => {
+          if (oid === redBlob) return Buffer.from(oid + ' missing\n', 'utf8');
+          const one = baseGit(['cat-file', '--batch'], { input: oid + '\n', raw: true });
+          return one.buf ?? Buffer.from(one.out, 'utf8');
+        });
+        return { ok: true, out: '', buf: Buffer.concat(chunks) };
+      }
+      return baseGit(args, opts);
+    };
+    expect(releaseRecords(failCat, key)).toEqual({ ok: false, error: 'cannot read note ' + redBlob.slice(0, 12) + ' in ' + NOTES_REF + ': missing object' });
+    const failBatchExit: Git = (args, opts) => (args[0] === 'cat-file' && args.includes('--batch') ? { ok: false, out: 'fatal: missing blob object' } : baseGit(args, opts));
+    expect(releaseRecords(failBatchExit, key)).toEqual({ ok: false, error: 'cannot read notes in ' + NOTES_REF + ': fatal: missing blob object' });
     const catEnv: GateEnv = { ...envFor(f, fakeAfter.gh), git: failCat };
     const runCat = runGate(catEnv, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
     expect(runCat.action).toBe('failed');
@@ -301,9 +318,9 @@ describe('release gate: run', () => {
       const cliList = runBin('if [ "$1" = "notes" ] && [ "$3" = "list" ]; then echo "fatal: corrupt notes tree" >&2; exit 128; fi', ['status']);
       expect(cliList.status, cliList.stdout + cliList.stderr).toBe(1);
       expect(cliList.stdout).toContain('cannot list ' + NOTES_REF);
-      const cliCat = runBin('if [ "$1" = "cat-file" ] && [ "$2" = "blob" ] && [ "$3" = "' + redBlob + '" ]; then echo "fatal: missing blob object" >&2; exit 128; fi', ['run', '--ignore-cadence']);
+      const cliCat = runBin('if [ "$1" = "cat-file" ] && [ "$2" = "--batch" ]; then echo "fatal: missing blob object" >&2; exit 128; fi', ['run', '--ignore-cadence']);
       expect(cliCat.status, cliCat.stdout + cliCat.stderr).toBe(1);
-      expect(cliCat.stdout).toContain('cannot read note ' + redBlob.slice(0, 12));
+      expect(cliCat.stdout).toContain('cannot read notes in ' + NOTES_REF);
       expect(cliCat.stdout).toContain('nothing dispatched');
     }
 
@@ -1394,4 +1411,1102 @@ describe('release gate: verdict, range and policy units', () => {
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout.trim()).toBe('RELEASE: inert (' + inert + ' declares no release_gate block; the per-push main backstop gates main)');
   });
+});
+
+describe('release gate: unconditional open-gate reconciliation, positive stamp pinning, tested-sha validation, and 3-phase concurrent-merge fixture', () => {
+  /** Realistic repository with changelog_fragments + release_gate policy, VERSION, package.json, CHANGELOG.md, and stamp helpers. */
+  function stampedFixture() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-stamped-'));
+    roots.push(root);
+    const origin = path.join(root, 'origin.git');
+    const seed = path.join(root, 'seed');
+    const work = path.join(root, 'work');
+    git(root, 'init', '-q', '--bare', '-b', 'main', origin);
+    fs.mkdirSync(seed);
+    git(seed, 'init', '-q', '-b', 'main');
+    git(seed, 'remote', 'add', 'origin', origin);
+
+    const policyRaw = {
+      min_gstack_version: '1.109.1.0',
+      bump: 'patch',
+      merge: 'direct',
+      changelog: 'CHANGELOG.md',
+      changelog_fragments: { dir: 'changelog.d', required_checks: ['free-tests'] },
+      release_tool: null,
+      release_outputs: [],
+      release_gate: GATE,
+    };
+    fs.mkdirSync(path.join(seed, '.gstack'), { recursive: true });
+    fs.mkdirSync(path.join(seed, 'changelog.d'), { recursive: true });
+    fs.mkdirSync(path.join(seed, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(seed, '.gstack/ship-policy.json'), JSON.stringify(policyRaw, null, 2) + '\n');
+    fs.writeFileSync(path.join(seed, 'VERSION'), '1.0.0.0\n');
+    fs.writeFileSync(path.join(seed, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.0' }, null, 2) + '\n');
+    fs.writeFileSync(path.join(seed, 'CHANGELOG.md'), '# Changelog\n\n## [1.0.0.0] - 2026-12-01\n\n- **Initial release.** Baseline build.\n');
+    fs.writeFileSync(path.join(seed, 'changelog.d/README.md'), '# Changelog fragments\n');
+    fs.writeFileSync(path.join(seed, 'src/base.ts'), 'export const base = 0;\n');
+    git(seed, 'add', '-A');
+    git(seed, 'commit', '-q', '-m', 'release 1.0.0.0');
+    const s0 = git(seed, 'rev-parse', 'HEAD');
+    git(seed, 'tag', '-a', 'v1.0.0.0', s0, '-m', 'r v1.0.0.0');
+    git(seed, 'push', '-q', 'origin', 'main', 'main:stable', 'refs/tags/v1.0.0.0');
+
+    git(root, 'clone', '-q', origin, work);
+    process.env.GSTACK_STATE_ROOT = path.join(root, 'state');
+
+    const commitFiles = (message: string, files: Record<string, string | null>) => {
+      for (const [rel, body] of Object.entries(files)) {
+        const full = path.join(seed, rel);
+        if (body === null) fs.rmSync(full, { force: true });
+        else { fs.mkdirSync(path.dirname(full), { recursive: true }); fs.writeFileSync(full, body); }
+      }
+      git(seed, 'add', '-A');
+      git(seed, 'commit', '-q', '-m', message);
+      git(seed, 'push', '-q', 'origin', 'main');
+      return git(seed, 'rev-parse', 'HEAD');
+    };
+
+    const stampRelease = (version: string, entries: string[], deleteFragments: string[], message = 'release ' + version) => {
+      const npmVer = version.split('.').slice(0, 3).join('.');
+      const prevChangelog = fs.readFileSync(path.join(seed, 'CHANGELOG.md'), 'utf8');
+      const section = '## [' + version + '] - 2026-12-14\n\n' + entries.join('\n\n') + '\n';
+      const nextChangelog = prevChangelog.replace('# Changelog\n\n', '# Changelog\n\n' + section + '\n');
+      const updates: Record<string, string | null> = {
+        VERSION: version + '\n',
+        'package.json': JSON.stringify({ name: 'demo', version: npmVer }, null, 2) + '\n',
+        'CHANGELOG.md': nextChangelog,
+      };
+      for (const frag of deleteFragments) updates[frag] = null;
+      return commitFiles(message, updates);
+    };
+
+    return { root, origin, seed, work, s0, commitFiles, stampRelease };
+  }
+
+  test('open-gate reconciliation runs unconditionally before new work even when --sha is passed; --skip-open-gates opts out', () => {
+    const f = fixture();
+    let dispatched = 0;
+    const fake = fakeGh(() => (dispatched++ === 0 ? { conclusion: 'success', status: 'in_progress', artifacts: report('GREEN') } : green()));
+    // Start an open PENDING gate on c[3] (pinned), then advance main to c[4].
+    const start = runGate({ ...envFor(f, fake.gh), deadline: 0 }, { gate: GATE, label: 'test', sha: f.c[3], dryRun: false, ignoreCadence: true });
+    expect(start.action).toBe('failed');
+    expect(records(f).find(r => r.sha === f.c[3])).toMatchObject({ verdict: 'PENDING', run: { id: 1000 } });
+
+    // Dry run with explicit --sha c[4] still prioritizes finishing the open gate on c[3].
+    const dryWithSha = runGate(envFor(f, fake.gh), { gate: GATE, label: 'test', sha: f.c[4], dryRun: true, ignoreCadence: true });
+    expect(dryWithSha.action).toBe('dry-run');
+    expect(dryWithSha.sha).toBe(f.c[3]);
+    expect(dryWithSha.lines[0]).toContain('would finish the open gate on ' + f.c[3]!.slice(0, 12));
+
+    // Live run with explicit --sha c[4] reconciles c[3] FIRST and does ZERO duplicate dispatch.
+    fake.runs[0]!.status = 'completed';
+    const reconciled = runGate(envFor(f, fake.gh), { gate: GATE, label: 'test', sha: f.c[4], dryRun: false, ignoreCadence: true });
+    expect(reconciled.action, reconciled.lines.join('\n')).toBe('gated');
+    expect(reconciled.sha).toBe(f.c[3]);
+    expect(fake.dispatches).toHaveLength(1);
+
+    // Explicit --skip-open-gates escape hatch allows targeting c[4] even while another open PENDING gate exists.
+    const g = fixture();
+    let gDisp = 0;
+    const gFake = fakeGh(() => (gDisp++ === 0 ? { conclusion: 'success', status: 'in_progress', artifacts: report('GREEN') } : green()));
+    expect(runGate({ ...envFor(g, gFake.gh), deadline: 0 }, { gate: GATE, label: 'test', sha: g.c[3], dryRun: false, ignoreCadence: true }).action).toBe('failed');
+    const bypassed = runGate(envFor(g, gFake.gh), { gate: GATE, label: 'test', sha: g.c[4], skipOpenGates: true, dryRun: false, ignoreCadence: true });
+    expect(bypassed.action, bypassed.lines.join('\n')).toBe('gated');
+    expect(bypassed.sha).toBe(g.c[4]);
+    expect(gFake.dispatches).toHaveLength(2);
+    expect(gFake.dispatches[1]!.inputs.expected_sha).toBe(g.c[4]);
+  }, 30_000);
+
+  test('positive release-stamp selection skips unstamped, empty-dir non-stamp, and rogue commits and refuses invalid --sha fail-closed', () => {
+    const f = stampedFixture();
+    const fake = fakeGh(() => green());
+
+    // Negative control 1: unstamped feature commit with changelog.d/feat-1.md -> skip fail-closed, 0 dispatches.
+    const f1 = f.commitFiles('add feature 1 (#101)', {
+      'src/feat1.ts': 'export const feat1 = 1;\n',
+      'changelog.d/feat-1.md': '---\nbump: patch\n---\n- **Added feature 1.** Works.\n',
+    });
+    const r1 = runGate(envFor(f, fake.gh), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(r1.action, r1.lines.join('\n')).toBe('skipped');
+    expect(r1.sha).toBeNull();
+    expect(fake.dispatches).toHaveLength(0);
+
+    // Explicit --sha on unstamped commit fails closed with 0 dispatches.
+    const badExplicit = runGate(envFor(f, fake.gh), { gate: GATE, label: 'test', sha: f1, dryRun: false, ignoreCadence: true });
+    expect(badExplicit.action).toBe('failed');
+    expect(badExplicit.sha).toBeNull();
+    expect(badExplicit.lines.join('\n')).toContain('not a valid release-stamp commit');
+    expect(fake.dispatches).toHaveLength(0);
+
+    // Negative control 2: rogue commit that folds the fragment AND bumps VERSION AND sneaks in a code file -> rejected by classifyRelease!
+    const rogue = f.commitFiles('rogue stamp with code edit', {
+      VERSION: '1.0.1.0\n',
+      'package.json': JSON.stringify({ name: 'demo', version: '1.0.1' }, null, 2) + '\n',
+      'CHANGELOG.md': '# Changelog\n\n## [1.0.1.0] - 2026-12-14\n\n- **Added feature 1.** Works.\n\n## [1.0.0.0] - 2026-12-01\n\n- **Initial release.** Baseline build.\n',
+      'changelog.d/feat-1.md': null,
+      'src/sneak.ts': 'export const sneak = true;\n',
+    });
+    const rRogue = runGate(envFor(f, fake.gh), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(rRogue.action, rRogue.lines.join('\n')).toBe('skipped');
+    expect(rRogue.sha).toBeNull();
+    expect(fake.dispatches).toHaveLength(0);
+
+    // Negative control 3: clean commit with EMPTY changelog.d/ (0 fragments) and unchanged VERSION -> NOT selected!
+    const emptyChore = f.commitFiles('docs chore with empty changelog.d', { 'README.md': '# Demo\n' });
+    expect(listUnstampedFragments(gitIn(f.seed), emptyChore, 'changelog.d')).toEqual({ ok: true, files: [] });
+    const rEmpty = runGate(envFor(f, fake.gh), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(rEmpty.action, rEmpty.lines.join('\n')).toBe('skipped');
+    expect(rEmpty.sha).toBeNull();
+    expect(fake.dispatches).toHaveLength(0);
+    expect(rogue).toBeTruthy();
+
+    // Positive control: land a new fragment F2, then canonical release stamp S (1.0.2.0), then unstamped U1 on top -> selects exact S!
+    f.commitFiles('add feature 2 (#102)', {
+      'src/feat2.ts': 'export const feat2 = 2;\n',
+      'changelog.d/feat-2.md': '---\nbump: patch\n---\n- **Added feature 2.** Cleanly stamped.\n',
+    });
+    const stamped = f.stampRelease('1.0.2.0', ['- **Added feature 2.** Cleanly stamped.'], ['changelog.d/feat-2.md']);
+    const loaded = loadReleaseGatePolicy(f.seed, { base: 'main' });
+    expect('error' in loaded).toBe(false);
+    if ('error' in loaded) return;
+    expect(verifyReleaseStampCommit({ ...envFor(f, fake.gh), repoRoot: f.seed, git: gitIn(f.seed) }, loaded.policy, stamped)).toEqual({
+      ok: true, version: '1.0.2.0', fragments: ['changelog.d/feat-2.md'],
+    });
+    const unnormalizedPolicy = { ...loaded.policy, changelog_fragments: { ...loaded.policy.changelog_fragments!, dir: './changelog.d/' } };
+    expect(verifyReleaseStampCommit({ ...envFor(f, fake.gh), repoRoot: f.seed, git: gitIn(f.seed) }, unnormalizedPolicy, stamped)).toEqual({
+      ok: true, version: '1.0.2.0', fragments: ['changelog.d/feat-2.md'],
+    });
+    f.commitFiles('unstamped follow-up (#103)', {
+      'src/u1.ts': 'export const u1 = 1;\n',
+      'changelog.d/u1.md': '---\nbump: patch\n---\n- **Unstamped follow-up.** Waits for next release.\n',
+    });
+
+    const gated = runGate(envFor(f, fake.gh), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(gated.action, gated.lines.join('\n')).toBe('gated');
+    expect(gated.sha).toBe(stamped);
+    expect(fake.dispatches).toHaveLength(1);
+    expect(fake.dispatches[0]!.inputs.expected_sha).toBe(stamped);
+
+    // Subsequent run after S is GREEN (with only unstamped commits above S) skips with 0 extra dispatches.
+    const afterGreen = runGate(envFor(f, fake.gh, 9), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(afterGreen.action, afterGreen.lines.join('\n')).toBe('skipped');
+    expect(afterGreen.sha).toBeNull();
+    expect(fake.dispatches).toHaveLength(1);
+  }, 30_000);
+
+  test('tested-sha.txt validation fails closed on mismatch while accepting run.head_sha on moved main when tested-sha.txt matches rec.sha', () => {
+    const f = stampedFixture();
+    f.commitFiles('add feature (#201)', {
+      'src/feat.ts': 'export const x = 1;\n',
+      'changelog.d/feat.md': '---\nbump: patch\n---\n- **Added feature.** Ready.\n',
+    });
+    const stamped = f.stampRelease('1.0.1.0', ['- **Added feature.** Ready.'], ['changelog.d/feat.md']);
+    const movedMain = f.commitFiles('concurrent merge on main (#202)', {
+      'src/u1.ts': 'export const u = 1;\n',
+      'changelog.d/u1.md': '---\nbump: patch\n---\n- **Concurrent merge.** Unstamped.\n',
+    });
+
+    // Attempt 1: GitHub reports run.head_sha = movedMain AND report artifact says tested-sha.txt = movedMain (wrong revision) -> INCOMPLETE!
+    // Attempt 2: GitHub reports run.head_sha = movedMain AND report artifact says tested-sha.txt = stamped (exact pinned revision) -> GREEN!
+    let attempt = 0;
+    const runs: Run[] = [];
+    const artifacts = new Map<number, Record<string, Record<string, string>>>();
+    const dispatches: Array<{ ref: string; inputs: Record<string, string> }> = [];
+    const gh = (args: string[]) => {
+      const ok = (out: unknown) => ({ status: 0, stdout: typeof out === 'string' ? out : JSON.stringify(out), stderr: '' });
+      if (args[0] === 'workflow' && args[1] === 'run') {
+        const ref = args[args.indexOf('--ref') + 1]!;
+        const inputs = Object.fromEntries(args.flatMap((a, i) => (args[i - 1] === '-f' ? [a.split(/=(.*)/s).slice(0, 2)] : [])));
+        dispatches.push({ ref, inputs });
+        const id = 2000 + (++attempt);
+        const tested = attempt === 1 ? movedMain : stamped;
+        runs.push({ id, status: 'completed', conclusion: 'success', head_sha: movedMain, display_title: 'E2E Evals [eval-bg ' + inputs.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/' + id, run_attempt: 1 });
+        artifacts.set(id, { 'report-verdict-a1': { 'report.txt': report('GREEN')['report-verdict-a1']['report.txt'], 'tested-sha.txt': tested + '\n' } });
+        return ok('');
+      }
+      if (args[0] === 'api' && args.some(a => /\/actions\/workflows\/[^/]+\/runs$/.test(a))) return ok({ workflow_runs: [...runs].reverse() });
+      const view = args[0] === 'api' ? /actions\/runs\/(\d+)$/.exec(args[1] ?? '') : null;
+      if (view) return ok(runs.find(r => r.id === Number(view[1])));
+      if (args[0] === 'run' && args[1] === 'download') {
+        const files = artifacts.get(Number(args[2]))?.[args[args.indexOf('-n') + 1]!];
+        if (!files) return { status: 1, stdout: '', stderr: 'not found' };
+        const dir = args[args.indexOf('-D') + 1]!;
+        for (const [name, text] of Object.entries(files)) { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, name), text); }
+        return ok('');
+      }
+      return { status: 1, stdout: '', stderr: 'unexpected gh' };
+    };
+
+    const first = runGate(envFor(f, gh), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(first.action, first.lines.join('\n')).toBe('failed');
+    expect(first.sha).toBe(stamped);
+    expect(records(f)[0]).toMatchObject({ sha: stamped, verdict: 'INCOMPLETE', attempts: 1 });
+    expect(records(f)[0]!.detail).toContain('tested ' + movedMain.slice(0, 12) + ' instead of expected ' + stamped.slice(0, 12));
+
+    const second = runGate(envFor(f, gh, 9), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(second.action, second.lines.join('\n')).toBe('gated');
+    expect(second.sha).toBe(stamped);
+    expect(records(f)[0]).toMatchObject({ sha: stamped, verdict: 'GREEN', attempts: 2, run: { id: 2002 } });
+    expect(dispatches.map(d => d.inputs.expected_sha)).toEqual([stamped, stamped]);
+  }, 30_000);
+
+  test('3-phase concurrent-merge regression (U1 before dispatch, U2 during PENDING, U3 before INCOMPLETE retry) gates and cuts exact S with zero U1..U3 leakage', () => {
+    const f = stampedFixture();
+    f.commitFiles('add core fix (#301)', {
+      'src/core-fix.ts': 'export const fixed = true;\n',
+      'changelog.d/core-fix.md': '---\nbump: patch\n---\n- **Fixed core path.** Included in v1.0.1.0.\n',
+    });
+    const stamped = f.stampRelease('1.0.1.0', ['- **Fixed core path.** Included in v1.0.1.0.'], ['changelog.d/core-fix.md']);
+
+    // Phase (a): U1 lands on main BEFORE release-gate dispatches.
+    const u1 = f.commitFiles('concurrent merge U1 (#302)', {
+      'src/u1.ts': 'export const u1 = "unlisted-1";\n',
+      'changelog.d/u1.md': '---\nbump: patch\n---\n- **Concurrent change U1.** Must not enter v1.0.1.0.\n',
+    });
+
+    let currentMainTip = u1;
+    let attempt = 0;
+    const runs: Run[] = [];
+    const artifacts = new Map<number, Record<string, Record<string, string>>>();
+    const dispatches: Array<{ ref: string; inputs: Record<string, string> }> = [];
+    const gateGh = (args: string[]) => {
+      const ok = (out: unknown) => ({ status: 0, stdout: typeof out === 'string' ? out : JSON.stringify(out), stderr: '' });
+      if (args[0] === 'workflow' && args[1] === 'run') {
+        const ref = args[args.indexOf('--ref') + 1]!;
+        const inputs = Object.fromEntries(args.flatMap((a, i) => (args[i - 1] === '-f' ? [a.split(/=(.*)/s).slice(0, 2)] : [])));
+        dispatches.push({ ref, inputs });
+        const id = 3000 + (++attempt);
+        const isFirst = attempt === 1;
+        runs.push({
+          id,
+          status: isFirst ? 'in_progress' : 'completed',
+          conclusion: isFirst ? null : 'success',
+          head_sha: currentMainTip,
+          display_title: 'E2E Evals [eval-bg ' + inputs.nonce + ']',
+          html_url: 'https://github.com/o/r/actions/runs/' + id,
+          run_attempt: 1,
+        });
+        artifacts.set(id, isFirst
+          ? { 'report-verdict-a1': { 'report.txt': '[test:paid] VERDICT RED — infra outage\n  ✗ case-a  rule  FAIL  INFRA\n', 'tested-sha.txt': inputs.expected_sha + '\n' } }
+          : { 'report-verdict-a1': { 'report.txt': report('GREEN')['report-verdict-a1']['report.txt'], 'tested-sha.txt': inputs.expected_sha + '\n' } });
+        return ok('');
+      }
+      if (args[0] === 'api' && args.some(a => /\/actions\/workflows\/[^/]+\/runs$/.test(a))) return ok({ workflow_runs: [...runs].reverse() });
+      const view = args[0] === 'api' ? /actions\/runs\/(\d+)$/.exec(args[1] ?? '') : null;
+      if (view) return ok(runs.find(r => r.id === Number(view[1])));
+      if (args[0] === 'run' && args[1] === 'download') {
+        const files = artifacts.get(Number(args[2]))?.[args[args.indexOf('-n') + 1]!];
+        if (!files) return { status: 1, stdout: '', stderr: 'not found' };
+        const dir = args[args.indexOf('-D') + 1]!;
+        for (const [name, text] of Object.entries(files)) { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, name), text); }
+        return ok('');
+      }
+      return { status: 1, stdout: '', stderr: 'unexpected gh ' + args.join(' ') };
+    };
+
+    const phaseA = runGate({ ...envFor(f, gateGh), deadline: 0 }, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(phaseA.action, phaseA.lines.join('\n')).toBe('failed');
+    expect(phaseA.sha).toBe(stamped);
+    expect(dispatches).toHaveLength(1);
+    expect(dispatches[0]).toMatchObject({ ref: 'main', inputs: { evals_all: 'true', expected_sha: stamped } });
+    expect(records(f)).toHaveLength(1);
+    expect(records(f)[0]).toMatchObject({ sha: stamped, verdict: 'PENDING', attempts: 1, run: { id: 3001 } });
+
+    // Phase (b): U2 lands on main WHILE S is PENDING.
+    const u2 = f.commitFiles('concurrent merge U2 (#303)', {
+      'src/u2.ts': 'export const u2 = "unlisted-2";\n',
+      'changelog.d/u2.md': '---\nbump: patch\n---\n- **Concurrent change U2.** Must not enter v1.0.1.0.\n',
+    });
+    currentMainTip = u2;
+
+    // Resuming while still in_progress (even with explicit --sha U2!) reconciles S with ZERO duplicate dispatch.
+    const midPending = runGate({ ...envFor(f, gateGh, 1), deadline: 0 }, { gate: GATE, label: 'test', sha: u2, dryRun: false, ignoreCadence: true });
+    expect(midPending.action).toBe('failed');
+    expect(midPending.sha).toBe(stamped);
+    expect(dispatches).toHaveLength(1);
+
+    // Attempt 1 concludes INCOMPLETE (INFRA failure) -> reconciles exact S with 0 new dispatches.
+    runs[0]!.status = 'completed';
+    runs[0]!.conclusion = 'failure';
+    const phaseB = runGate(envFor(f, gateGh, 2), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(phaseB.action, phaseB.lines.join('\n')).toBe('failed');
+    expect(phaseB.sha).toBe(stamped);
+    expect(dispatches).toHaveLength(1);
+    expect(records(f)).toHaveLength(1);
+    expect(records(f)[0]).toMatchObject({ sha: stamped, verdict: 'INCOMPLETE', attempts: 1, run: { id: 3001 } });
+
+    // Phase (c): U3 lands on main BEFORE S retries after INCOMPLETE.
+    const u3 = f.commitFiles('concurrent merge U3 (#304)', {
+      'src/u3.ts': 'export const u3 = "unlisted-3";\n',
+      'changelog.d/u3.md': '---\nbump: patch\n---\n- **Concurrent change U3.** Must not enter v1.0.1.0.\n',
+    });
+    currentMainTip = u3;
+
+    const phaseC = runGate(envFor(f, gateGh, 11), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: false });
+    expect(phaseC.action, phaseC.lines.join('\n')).toBe('gated');
+    expect(phaseC.sha).toBe(stamped);
+    // Exactly one logical gate record (attempts=2, GREEN on S), 2 total dispatches (attempt 1 + 1 retry), zero dispatches for U1..U3.
+    expect(dispatches).toHaveLength(2);
+    expect(dispatches.map(d => d.inputs.expected_sha)).toEqual([stamped, stamped]);
+    expect(records(f)).toHaveLength(1);
+    expect(records(f)[0]).toMatchObject({ sha: stamped, verdict: 'GREEN', attempts: 2, run: { id: 3002 } });
+
+    // End-to-end release-cut proof with origin/main at U3: even if U1..U3 also had green checks,
+    // release-cut rejects U1..U3 fail-closed, cuts exact S, and leaves zero U1..U3 files in tag or stable.
+    git(f.work, 'fetch', '-q', 'origin', '+refs/heads/*:refs/remotes/origin/*');
+    git(f.work, 'fetch', '-q', '--tags', 'origin');
+    const released = new Set<string>(['v1.0.0.0']);
+    const cutGh: CutGh = (args) => {
+      const api = args[0] === 'api' ? args[args.length - 1]! : '';
+      const m = /commits\/([0-9a-f]+)\/|head_sha=([0-9a-f]+)/.exec(api);
+      const sha = m?.[1] ?? m?.[2];
+      const checks = sha === stamped
+        ? [{ name: REQUIRED_CHECK, status: 'completed', conclusion: 'success' }]
+        : [{ name: REQUIRED_CHECK, status: 'completed', conclusion: 'success' }, { name: BACKSTOP_CHECK, status: 'completed', conclusion: 'success' }];
+      const rest = sha && ciRest(args, { check_runs: checks, workflow_runs: [] });
+      if (rest) return rest;
+      if (args[0] === 'release' && args[1] === 'view') return released.has(args[2]!) ? { status: 0, stdout: '{}', stderr: '' } : { status: 1, stdout: '', stderr: 'not found' };
+      if (args[0] === 'release' && args[1] === 'create') { released.add(args[2]!); return { status: 0, stdout: 'https://github.com/o/r/releases/tag/' + args[2], stderr: '' }; }
+      return { status: 1, stdout: '', stderr: 'unexpected cut gh ' + args.join(' ') };
+    };
+    const planned = planRelease({ repo: 'o/r', git: gitIn(f.work), gh: cutGh, now: () => Date.now() + (FLOOR_HOURS + 1) * 3_600_000 });
+    expect(planned.ok, JSON.stringify(planned)).toBe(true);
+    if (!planned.ok) return;
+    expect(planned.plan.sha).toBe(stamped);
+    expect(planned.plan.version).toBe('1.0.1.0');
+    expect(planned.plan.via).toContain('release gate run 3002');
+    expect(planned.plan.skipped.some(s => s.includes(u3.slice(0, 12)) && s.includes('unstamped changelog.d'))).toBe(true);
+    expect(planned.plan.skipped.some(s => s.includes(u2.slice(0, 12)) && s.includes('unstamped changelog.d'))).toBe(true);
+    expect(planned.plan.skipped.some(s => s.includes(u1.slice(0, 12)) && s.includes('unstamped changelog.d'))).toBe(true);
+
+    const cut = cutRelease(planned.plan, { repo: 'o/r', git: gitIn(f.work), gh: cutGh });
+    expect(cut.ok, cut.lines.join('\n')).toBe(true);
+    expect(git(f.seed, 'ls-remote', 'origin', 'refs/heads/stable').split('\t')[0]).toBe(stamped);
+    expect(git(f.seed, 'ls-remote', 'origin', 'refs/tags/v1.0.1.0^{}').split('\t')[0]).toBe(stamped);
+    // Verify core-fix.ts IS in v1.0.1.0 and zero U1..U3 files leaked into the release tag or stable.
+    expect(gitIn(f.work)(['cat-file', '-e', 'refs/tags/v1.0.1.0:src/core-fix.ts']).ok).toBe(true);
+    expect(gitIn(f.work)(['cat-file', '-e', 'refs/tags/v1.0.1.0:src/u1.ts']).ok).toBe(false);
+    expect(gitIn(f.work)(['cat-file', '-e', 'refs/tags/v1.0.1.0:src/u2.ts']).ok).toBe(false);
+    expect(gitIn(f.work)(['cat-file', '-e', 'refs/tags/v1.0.1.0:src/u3.ts']).ok).toBe(false);
+  }, 30_000);
+
+  test('fails closed on missing/malformed tested-sha.txt with moved head_sha, ls-remote failure, ./ path normalization, and --sha behind stable', () => {
+    const f = stampedFixture();
+    f.commitFiles('add feat 1 (#401)', {
+      'src/f1.ts': 'export const f1 = 1;\n',
+      'changelog.d/f1.md': '---\nbump: patch\n---\n- **Feat 1.** Ready.\n',
+    });
+    const s1 = f.stampRelease('1.0.1.0', ['- **Feat 1.** Ready.'], ['changelog.d/f1.md']);
+    // Advance stable to s1, then land feat 2 + s2 + movedMain.
+    git(f.seed, 'push', '-q', 'origin', s1 + ':refs/heads/stable');
+    f.commitFiles('add feat 2 (#402)', {
+      'src/f2.ts': 'export const f2 = 2;\n',
+      'changelog.d/f2.md': '---\nbump: patch\n---\n- **Feat 2.** Ready.\n',
+    });
+    const s2 = f.stampRelease('1.0.2.0', ['- **Feat 2.** Ready.'], ['changelog.d/f2.md']);
+    const movedMain = f.commitFiles('unstamped follow-up (#403)', {
+      'src/u1.ts': 'export const u1 = 1;\n',
+      'changelog.d/u1.md': '---\nbump: patch\n---\n- **Unstamped.** Later.\n',
+    });
+
+    // 1. Path normalization: ./changelog.d detects fragments and verifies stamps via normalized changelogDir; invalid paths fail closed.
+    expect(listUnstampedFragments(gitIn(f.seed), movedMain, './changelog.d')).toEqual({ ok: true, files: ['changelog.d/u1.md'] });
+    expect(listUnstampedFragments(gitIn(f.seed), movedMain, './changelog.d/')).toEqual({ ok: true, files: ['changelog.d/u1.md'] });
+    expect(listUnstampedFragments(gitIn(f.seed), movedMain, '../escape').ok).toBe(false);
+    expect(listUnstampedFragments(gitIn(f.seed), movedMain, '/etc').ok).toBe(false);
+    expect(listUnstampedFragments(gitIn(f.seed), movedMain, ':(glob)changelog.d').ok).toBe(false);
+    const loadedPol = loadReleaseGatePolicy(f.seed, { base: 'main' });
+    expect('error' in loadedPol).toBe(false);
+    if (!('error' in loadedPol)) {
+      const envSeed = { ...envFor(f, fakeGh(() => green()).gh), repoRoot: f.seed, git: gitIn(f.seed) };
+      const dotSlashPol = { ...loadedPol.policy, changelog_fragments: { ...loadedPol.policy.changelog_fragments, dir: './changelog.d/' } };
+      expect(verifyReleaseStampCommit(envSeed, dotSlashPol, s1)).toMatchObject({ ok: true, version: '1.0.1.0' });
+      const badDirPol = { ...loadedPol.policy, changelog_fragments: { ...loadedPol.policy.changelog_fragments, dir: '../escape' } };
+      expect(verifyReleaseStampCommit(envSeed, badDirPol, s1)).toMatchObject({ ok: false, fatal: true });
+    }
+
+    // 2. ls-remote failure for stable_ref fails closed instead of silently clearing c.stable.
+    const baseEnv = envFor(f, fakeGh(() => green()).gh);
+    const brokenLsRemote = runGate({
+      ...baseEnv,
+      git: (args, opts) => (args[0] === 'ls-remote' && args.includes('refs/heads/stable') ? { ok: false, out: 'fatal: network timeout' } : baseEnv.git(args, opts)),
+    }, { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(brokenLsRemote.action).toBe('failed');
+    expect(brokenLsRemote.lines.join('\n')).toContain('cannot resolve stable');
+
+    // 3. Explicit --sha behind stable (f.s0) is refused fail-closed with 0 dispatches.
+    const behindFake = fakeGh(() => green());
+    const behind = runGate(envFor(f, behindFake.gh), { gate: GATE, label: 'test', sha: f.s0, dryRun: false, ignoreCadence: true });
+    expect(behind.action).toBe('failed');
+    expect(behind.sha).toBeNull();
+    expect(behind.lines.join('\n')).toContain('already behind stable');
+    expect(behindFake.dispatches).toHaveLength(0);
+
+    // 4. Missing tested-sha.txt when run.head_sha !== rec.sha -> INCOMPLETE; malformed tested-sha.txt -> INCOMPLETE.
+    let attempt = 0;
+    const runs: Run[] = [];
+    const artifacts = new Map<number, Record<string, Record<string, string>>>();
+    const gh = (args: string[]) => {
+      const ok = (out: unknown) => ({ status: 0, stdout: typeof out === 'string' ? out : JSON.stringify(out), stderr: '' });
+      if (args[0] === 'workflow' && args[1] === 'run') {
+        const inputs = Object.fromEntries(args.flatMap((a, i) => (args[i - 1] === '-f' ? [a.split(/=(.*)/s).slice(0, 2)] : [])));
+        const id = 4000 + (++attempt);
+        runs.push({ id, status: 'completed', conclusion: 'success', head_sha: movedMain, display_title: 'E2E Evals [eval-bg ' + inputs.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/' + id, run_attempt: 1 });
+        if (attempt === 1) {
+          artifacts.set(id, { 'report-verdict-a1': { 'report.txt': report('GREEN')['report-verdict-a1']['report.txt'] } });
+        } else {
+          artifacts.set(id, { 'report-verdict-a1': { 'report.txt': report('GREEN')['report-verdict-a1']['report.txt'], 'tested-sha.txt': 'not-a-sha\n' } });
+        }
+        return ok('');
+      }
+      if (args[0] === 'api' && args.some(a => /\/actions\/workflows\/[^/]+\/runs$/.test(a))) return ok({ workflow_runs: [...runs].reverse() });
+      const view = args[0] === 'api' ? /actions\/runs\/(\d+)$/.exec(args[1] ?? '') : null;
+      if (view) return ok(runs.find(r => r.id === Number(view[1])));
+      if (args[0] === 'run' && args[1] === 'download') {
+        const files = artifacts.get(Number(args[2]))?.[args[args.indexOf('-n') + 1]!];
+        if (!files) return { status: 1, stdout: '', stderr: 'not found' };
+        const dir = args[args.indexOf('-D') + 1]!;
+        for (const [name, text] of Object.entries(files)) { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, name), text); }
+        return ok('');
+      }
+      return { status: 1, stdout: '', stderr: 'unexpected gh' };
+    };
+    const missingAttestation = runGate(envFor(f, gh), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(missingAttestation.action).toBe('failed');
+    expect(records(f)[0]).toMatchObject({ sha: s2, verdict: 'INCOMPLETE', attempts: 1 });
+    expect(records(f)[0]!.detail).toContain('omitted tested-sha.txt');
+
+    const malformedAttestation = runGate(envFor(f, gh, 9), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(malformedAttestation.action).toBe('failed');
+    expect(records(f)[0]).toMatchObject({ sha: s2, verdict: 'INCOMPLETE', attempts: 2 });
+    expect(records(f)[0]!.detail).toContain('tested not-a-sha instead of expected');
+  }, 30_000);
+
+  const T0 = Date.now();
+  function makeRecord(work: string, sha: string, stable: string | null, overrides: Partial<ReleaseRecord> = {}): ReleaseRecord {
+    git(work, 'fetch', '-q', 'origin', 'main');
+    const iso = new Date(T0).toISOString();
+    return {
+      schema: 1,
+      kind: 'release',
+      repo_key: repoIdentity(work).key,
+      sha,
+      tree: git(work, 'rev-parse', sha + '^{tree}'),
+      branch: 'main',
+      stable,
+      since: stable,
+      nonce: 'gate.backstop-' + sha.slice(0, 8),
+      attempts: 1,
+      run: null,
+      dispatched_at: null,
+      incomplete_reason: null,
+      verdict: 'PENDING',
+      red_cases: [],
+      flaky: [],
+      cost_usd: null,
+      detail: 'pending',
+      bisect: null,
+      created_at: iso,
+      updated_at: iso,
+      ...overrides,
+    };
+  }
+  function writeNote(f: { work: string }, rec: ReleaseRecord) {
+    git(f.work, 'fetch', '-q', 'origin', 'main');
+    expect(persist(f.work, [rec], { remote: 'origin' }).pushed).toBe(true);
+  }
+
+  test('rollout switchover ignores pre-PR unstamped GREEN floor and verifyReleaseStampCommit handles release_tool cleanly and fails closed on tool crashes', () => {
+    const f = stampedFixture();
+    f.commitFiles('add feat 1 (#501)', {
+      'src/f1.ts': 'export const f1 = 1;\n',
+      'changelog.d/f1.md': '---\nbump: patch\n---\n- **Feat 1.** Ready.\n',
+    });
+    const stamped = f.stampRelease('1.0.1.0', ['- **Feat 1.** Ready.'], ['changelog.d/f1.md']);
+    const unstampedTop = f.commitFiles('unstamped commit above stamp (#502)', {
+      'src/u1.ts': 'export const u1 = 1;\n',
+      'changelog.d/u1.md': '---\nbump: patch\n---\n- **Unstamped top.** Later.\n',
+    });
+
+    // Seed a legacy pre-PR GREEN record on unstampedTop (newer than stamped).
+    const fake = fakeGh(() => green());
+    const legacyGreen = makeRecord(f.work, unstampedTop, f.s0, {
+      verdict: 'GREEN',
+      run: { id: 800, url: 'https://github.com/o/r/actions/runs/800' },
+      dispatched_at: new Date(T0).toISOString(),
+    });
+    writeNote(f, legacyGreen);
+
+    // Switchover: unstamped GREEN does NOT hide uncut stamp below it -> runGate selects and gates stamped!
+    const res = runGate(envFor(f, fake.gh, 9), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(res.action, res.lines.join('\n')).toBe('gated');
+    expect(res.sha).toBe(stamped);
+    expect(fake.dispatches[0]!.inputs.expected_sha).toBe(stamped);
+
+    // Non-null release_tool + release_outputs: valid stamp passes; crashing release_tool propagates fatal=true -> action=failed (not skipped).
+    const loaded = loadReleaseGatePolicy(f.seed, { base: 'main' });
+    expect('error' in loaded).toBe(false);
+    if ('error' in loaded) return;
+    const withOkTool = { ...loaded.policy, release_tool: 'true', release_outputs: ['generated.txt'] };
+    expect(verifyReleaseStampCommit({ ...envFor(f, fake.gh), repoRoot: f.seed, git: gitIn(f.seed) }, withOkTool, stamped)).toMatchObject({ ok: true, version: '1.0.1.0' });
+
+    // Stamp a commit that modifies generated.txt with a failing release_tool -> fatal: true -> runGate fails closed (never silently skips!).
+    f.commitFiles('add feat 2 (#503)', {
+      'src/f2.ts': 'export const f2 = 2;\n',
+      'generated.txt': 'v1.0.1.0\n',
+      'changelog.d/f2.md': '---\nbump: patch\n---\n- **Feat 2.** Tool output.\n',
+    });
+    const s2 = f.commitFiles('chore: release 1.0.2.0', {
+      VERSION: '1.0.2.0\n',
+      'package.json': JSON.stringify({ name: 'demo', version: '1.0.2' }, null, 2) + '\n',
+      'CHANGELOG.md': '# Changelog\n\n## [1.0.2.0] - 2026-12-14\n\n- **Feat 2.** Tool output.\n\n- **Unstamped top.** Later.\n\n## [1.0.1.0] - 2026-12-14\n\n- **Feat 1.** Ready.\n\n## [1.0.0.0] - 2026-12-01\n\n- **Initial release.** Baseline build.\n',
+      'generated.txt': 'v1.0.2.0\n',
+      'changelog.d/f2.md': null,
+      'changelog.d/u1.md': null,
+    });
+    const withWorkingTool = { ...loaded.policy, release_tool: 'printf "v%s\n" "$GSTACK_RESTAMP_VERSION" > generated.txt', release_outputs: ['generated.txt'] };
+    expect(verifyReleaseStampCommit({ ...envFor(f, fake.gh), repoRoot: f.seed, git: gitIn(f.seed) }, withWorkingTool, s2)).toMatchObject({ ok: true, version: '1.0.2.0' });
+    const withBrokenTool = { ...loaded.policy, release_tool: 'echo boom >&2; exit 42', release_outputs: ['generated.txt'] };
+    const brokenCheck = verifyReleaseStampCommit({ ...envFor(f, fake.gh), repoRoot: f.seed, git: gitIn(f.seed) }, withBrokenTool, s2);
+    expect(brokenCheck.ok).toBe(false);
+    if (!brokenCheck.ok) expect(brokenCheck.fatal).toBe(true);
+    const failClosed = runGate(envFor(f, fake.gh, 18), { gate: GATE, label: 'test', policy: withBrokenTool, dryRun: false, ignoreCadence: true });
+    expect(failClosed.action).toBe('failed');
+    expect(failClosed.lines.join('\n')).toContain('release_tool');
+  }, 30_000);
+
+  test('state-machine matrix: pending_unconfirmed_pre_dispatch across --sha, --dry-run, and --skip-open-gates', () => {
+    const f = stampedFixture();
+    f.commitFiles('feat 1 (#601)', { 'src/f1.ts': 'export const a = 1;\n', 'changelog.d/f1.md': '---\nbump: patch\n---\n- **F1.** Ready.\n' });
+    const s1 = f.stampRelease('1.0.1.0', ['- **F1.** Ready.'], ['changelog.d/f1.md']);
+    const u1 = f.commitFiles('feat 2 (#602)', { 'src/f2.ts': 'export const b = 2;\n', 'changelog.d/f2.md': '---\nbump: patch\n---\n- **F2.** Unstamped.\n' });
+    const s2 = f.stampRelease('1.0.2.0', ['- **F2.** Unstamped.'], ['changelog.d/f2.md']);
+    const fake = fakeGh(() => green());
+    writeNote(f, makeRecord(f.work, s1, f.s0, { verdict: 'PENDING', run: null, dispatched_at: null, created_at: new Date(T0).toISOString(), updated_at: new Date(T0).toISOString() }));
+
+    // dry_run leaves PENDING untouched with 0 dispatches.
+    const dry = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', dryRun: true, ignoreCadence: true });
+    expect(dry.action).toBe('dry-run');
+    expect(dry.sha).toBe(s1);
+    expect(fake.dispatches).toHaveLength(0);
+    expect(records(f).find(r => r.sha === s1)?.verdict).toBe('PENDING');
+
+    // reconcile_with_sha with refused unstamped --sha u1 fails closed WITHOUT closing s1's PENDING record.
+    const refused = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: u1, dryRun: false, ignoreCadence: true });
+    expect(refused.action).toBe('failed');
+    expect(records(f).find(r => r.sha === s1)?.verdict).toBe('PENDING');
+    expect(fake.dispatches).toHaveLength(0);
+
+    // skip_open_gates leaves s1 PENDING and gates s2 directly.
+    const skipped = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: s2, skipOpenGates: true, dryRun: false, ignoreCadence: true });
+    expect(skipped.action).toBe('gated');
+    expect(skipped.sha).toBe(s2);
+    expect(records(f).find(r => r.sha === s1)?.verdict).toBe('PENDING');
+    expect(records(f).find(r => r.sha === s2)?.verdict).toBe('GREEN');
+
+    // reconcile_with_sha with valid newer --sha closes absent pre-dispatch PENDING and gates new target.
+    const g = fixture();
+    const gFake = fakeGh(() => green());
+    writeNote(g, makeRecord(g.work, g.c[3]!, g.base, { verdict: 'PENDING', run: null, dispatched_at: null, created_at: new Date(T0).toISOString(), updated_at: new Date(T0).toISOString() }));
+    const moved = runGate(envFor(g, gFake.gh, 1), { gate: GATE, label: 'test', sha: g.c[4], dryRun: false, ignoreCadence: true });
+    expect(moved.action, moved.lines.join('\n')).toBe('gated');
+    expect(moved.sha).toBe(g.c[4]);
+    expect(records(g).find(r => r.sha === g.c[3])?.verdict).toBe('INCOMPLETE');
+    expect(records(g).find(r => r.sha === g.c[4])?.verdict).toBe('GREEN');
+  }, 30_000);
+
+  test('state-machine matrix: red_bisect_running across reconcile_default, --sha, --dry-run, and --skip-open-gates', () => {
+    const f = fixture();
+    const fake = fakeGh(() => green());
+    const runningBisect = {
+      state: 'running' as const, cases: ['case-a'], good: f.base, bad: f.c[3]!, first_bad: null,
+      spend_cap: 40, spent_usd: 0, detail: 'in progress', rounds: [],
+    };
+    writeNote(f, makeRecord(f.work, f.c[3]!, f.base, {
+      verdict: 'RED', red_cases: ['case-a'], run: { id: 910, url: 'https://github.com/o/r/actions/runs/910' },
+      dispatched_at: new Date(T0).toISOString(), bisect: runningBisect,
+    }));
+
+    // dry_run targeting same commit c[3] returns dry-run (not skipped) and writes nothing.
+    const drySame = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[3], dryRun: true, ignoreCadence: true });
+    expect(drySame.action).toBe('dry-run');
+    expect(drySame.sha).toBe(f.c[3]);
+    expect(drySame.lines.join('\n')).toContain('would resume bisect');
+
+    // dry_run targeting newer commit c[4] returns dry-run naming open gate c[3].
+    const dryMoved = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', dryRun: true, ignoreCadence: true });
+    expect(dryMoved.action).toBe('dry-run');
+    expect(dryMoved.sha).toBe(f.c[3]);
+
+    // skip_open_gates bypasses running bisect on c[3] and gates c[4] directly.
+    const bypassed = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[4], skipOpenGates: true, dryRun: false, ignoreCadence: true });
+    expect(bypassed.action).toBe('gated');
+    expect(bypassed.sha).toBe(f.c[4]);
+    expect(records(f).find(r => r.sha === f.c[3])?.bisect?.state).toBe('running');
+
+    // reconcile_with_sha without skipOpenGates resumes bisect on c[3] first (even with --sha c[4]).
+    const resumed = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[4], dryRun: false, ignoreCadence: true });
+    expect(resumed.sha).toBe(f.c[3]);
+    expect(records(f).find(r => r.sha === f.c[3])?.bisect?.state).not.toBe('running');
+
+    // reconcile_default (no --sha) resumes running bisect on c[3] before gating moved main.
+    const g = fixture();
+    const gFake = fakeGh(() => green());
+    writeNote(g, makeRecord(g.work, g.c[3]!, g.base, {
+      verdict: 'RED', red_cases: ['case-a'], run: { id: 911, url: 'https://github.com/o/r/actions/runs/911' },
+      dispatched_at: new Date(T0).toISOString(),
+      bisect: { ...runningBisect, good: g.base, bad: g.c[3]! },
+    }));
+    const resumedDefault = runGate(envFor(g, gFake.gh, 1), { gate: GATE, label: 'test', dryRun: false, ignoreCadence: true });
+    expect(resumedDefault.sha).toBe(g.c[3]);
+    expect(records(g).find(r => r.sha === g.c[3])?.bisect?.state).not.toBe('running');
+  }, 30_000);
+
+  test('state-machine matrix: incomplete_dispatch_unconfirmed across --sha, --dry-run, and --skip-open-gates', () => {
+    const f = fixture();
+    const fake = fakeGh(() => green());
+    const unconfirmed = makeRecord(f.work, f.c[3]!, f.base, {
+      verdict: 'INCOMPLETE', incomplete_reason: 'dispatch_unconfirmed', detail: 'dispatch confirmation timed out',
+      run: null, dispatched_at: new Date(T0).toISOString(),
+    });
+    writeNote(f, unconfirmed);
+
+    // dry_run with --sha c[3] reports late-run check without dispatching.
+    const dry = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[3], dryRun: true, ignoreCadence: true });
+    expect(dry.action).toBe('dry-run');
+    expect(dry.sha).toBe(f.c[3]);
+    expect(fake.dispatches).toHaveLength(0);
+
+    // Make a late run available BEFORE calling skipOpenGates so skipOpenGates proves it ignores late-run adoption.
+    const lateRun: Run = { id: 920, status: 'completed', conclusion: 'success', head_sha: f.c[3]!, display_title: 'E2E Evals [eval-bg ' + unconfirmed.nonce + ']', html_url: 'https://github.com/o/r/actions/runs/920', run_attempt: 1 };
+    fake.runs.push(lateRun);
+    fake.artifacts.set(920, report('GREEN'));
+
+    // skip_open_gates skips late-run adoption on c[3] and gates c[4] directly.
+    const skipped = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[4], skipOpenGates: true, dryRun: false, ignoreCadence: true });
+    expect(skipped.action).toBe('gated');
+    expect(skipped.sha).toBe(f.c[4]);
+    expect(records(f).find(r => r.sha === f.c[3])).toMatchObject({ verdict: 'INCOMPLETE', incomplete_reason: 'dispatch_unconfirmed' });
+    expect(records(f).find(r => r.sha === f.c[4])?.verdict).toBe('GREEN');
+
+    // reconcile_with_sha adopts the late run on c[3] even when --sha c[4] is passed.
+    const adopted = runGate(envFor(f, fake.gh, 1), { gate: GATE, label: 'test', sha: f.c[4], dryRun: false, ignoreCadence: true });
+    expect(adopted.action, adopted.lines.join('\n')).toBe('gated');
+    expect(adopted.sha).toBe(f.c[3]);
+    expect(records(f).find(r => r.sha === f.c[3])?.verdict).toBe('GREEN');
+  }, 30_000);
+});
+
+describe('releaseRecords: batched cat-file framing, invocation count, parity, and partial-clone hydration', () => {
+  const hex = (s: string) => createHash('sha1').update(s).digest('hex');
+  const frameBlob = (oid: string, body: string | Buffer, type = 'blob') => {
+    const payload = typeof body === 'string' ? Buffer.from(body, 'utf8') : body;
+    return Buffer.concat([Buffer.from(`${oid} ${type} ${payload.length}\n`, 'utf8'), payload, Buffer.from('\n', 'utf8')]);
+  };
+  const makeRec = (repoKey: string, idx: number, extra: Partial<ReleaseRecord> = {}): ReleaseRecord => ({
+    schema: 1,
+    kind: 'release',
+    repo_key: repoKey,
+    sha: hex('commit-' + idx),
+    tree: hex('tree-' + idx),
+    branch: 'main',
+    stable: hex('base'),
+    since: hex('base'),
+    nonce: 'gate.backstop-' + idx,
+    attempts: 1,
+    run: { id: 1000 + idx, url: 'https://github.com/o/r/actions/runs/' + (1000 + idx) },
+    verdict: 'GREEN',
+    red_cases: [],
+    flaky: [],
+    cost_usd: 12.5,
+    detail: 'ok',
+    bisect: null,
+    created_at: new Date(Date.UTC(2026, 11, 1) + idx * 60_000).toISOString(),
+    updated_at: new Date(Date.UTC(2026, 11, 1) + idx * 60_000).toISOString(),
+    ...extra,
+  });
+
+  // Value: protects=releaseRecords reads 3,087 notes in a single git cat-file --batch call instead of 3,087 per-note subprocesses, and chunks above RELEASE_NOTES_BATCH_MAX_OIDS to bound memory;
+  // fails_when=releaseRecords regresses to per-blob git cat-file spawns or exceeds chunk caps; why_new=deterministic invocation-count regression guard; seam=stubbed Git runner; no_claim=wall-clock timing
+  test('stubbed invocation count: 3,087 note entries execute in exactly 1 cat-file --batch call (and chunk cleanly above cap)', () => {
+    const repoKey = 'repo-key-batch';
+    const total = 3_087;
+    const oids: string[] = [];
+    const bodies = new Map<string, string>();
+    const listLines: string[] = [];
+    for (let i = 0; i < total; i++) {
+      const blob = hex('blob-' + i);
+      const target = hex('target-' + i);
+      oids.push(blob);
+      listLines.push(`${blob} ${target}`);
+      if (i === 17 || i === 1_500 || i === 3_086) {
+        bodies.set(blob, JSON.stringify(makeRec(repoKey, i)));
+      } else {
+        bodies.set(blob, JSON.stringify({ schema: 1, kind: 'ready', repo_key: repoKey, pr: String(i) }));
+      }
+    }
+
+    const calls: string[][] = [];
+    const stubGit: Git = (args, opts) => {
+      calls.push(args);
+      if (args[0] === 'notes' && args.includes('list')) return { ok: true, out: listLines.join('\n') };
+      if (args[0] === 'cat-file' && args.includes('--batch')) {
+        const req = (opts?.input ?? '').split('\n').filter(Boolean);
+        return { ok: true, out: '', buf: Buffer.concat(req.map(id => frameBlob(id, bodies.get(id)!))) };
+      }
+      throw new Error('unexpected git call: ' + args.join(' '));
+    };
+
+    const res = releaseRecords(stubGit, repoKey);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const catCalls = calls.filter(a => a[0] === 'cat-file');
+    expect(catCalls).toHaveLength(1);
+    expect(catCalls[0]).toEqual(['cat-file', '--batch', '--buffer']);
+    expect(calls.filter(a => a[0] === 'cat-file' && a[1] === 'blob')).toHaveLength(0);
+    expect(res.records.map(r => r.sha)).toEqual([hex('commit-3086'), hex('commit-1500'), hex('commit-17')]);
+
+    // Above RELEASE_NOTES_BATCH_MAX_OIDS, chunking bounds memory into ceil(N / cap) calls.
+    const overCap = RELEASE_NOTES_BATCH_MAX_OIDS + 5;
+    const overLines: string[] = [];
+    const overBodies = new Map<string, string>();
+    for (let i = 0; i < overCap; i++) {
+      const blob = hex('over-blob-' + i);
+      overLines.push(`${blob} ${hex('over-target-' + i)}`);
+      overBodies.set(blob, i === overCap - 1 ? JSON.stringify(makeRec(repoKey, 9999)) : '{}');
+    }
+    const overCalls: string[][] = [];
+    const overGit: Git = (args, opts) => {
+      overCalls.push(args);
+      if (args[0] === 'notes' && args.includes('list')) return { ok: true, out: overLines.join('\n') };
+      if (args[0] === 'cat-file' && args.includes('--batch')) {
+        const req = (opts?.input ?? '').split('\n').filter(Boolean);
+        return { ok: true, out: '', buf: Buffer.concat(req.map(id => frameBlob(id, overBodies.get(id)!))) };
+      }
+      throw new Error('unexpected git call: ' + args.join(' '));
+    };
+    const overRes = releaseRecords(overGit, repoKey);
+    expect(overRes.ok).toBe(true);
+    if (!overRes.ok) return;
+    expect(overCalls.filter(a => a[0] === 'cat-file')).toHaveLength(2);
+    expect(overRes.records).toHaveLength(1);
+    expect(overRes.records[0]!.sha).toBe(hex('commit-9999'));
+  });
+
+  // Value: protects=byte-exact framing handles empty blobs, repeated OIDs, UTF-8 multibyte text, embedded newlines/fake batch headers, and malformed JSON with exact parity against sequential cat-file blob reads;
+  // fails_when=UTF-16 string slicing corrupts multibyte payloads, fake headers desync framing, or repeated/empty/malformed blobs diverge from sequential reads;
+  // why_new=cat-file --batch introduces framing complexity not present in per-blob reads; seam=real git bare origin + clone; no_claim=network promisor latency
+  test('parity proof against sequential cat-file blob on real git notes: empty, repeated, multibyte UTF-8, embedded newlines, fake headers, and malformed JSON', () => {
+    const f = fixture();
+    const key = repoIdentity(f.work).key;
+    const addRawNote = (targetLabel: string, rawBody: string) => {
+      const targetOid = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: f.seed, input: targetLabel, encoding: 'utf8', timeout: 30_000 }).trim();
+      const blobOid = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: f.seed, input: rawBody, encoding: 'utf8', timeout: 30_000 }).trim();
+      // Attach exact raw blob via git notes add -C (preserves empty blobs and raw trailing newlines without stripspace).
+      git(f.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-f', '-C', blobOid, targetOid);
+      return blobOid;
+    };
+
+    const recNormal = makeRec(key, 1, { detail: 'normal note' });
+    const recMultibyte = makeRec(key, 2, { detail: 'café — 日本語 ✓ 🚀 multibyte', flaky: ['case-é-日本語'] });
+    const recEmbedded = makeRec(key, 3, { detail: `line1\n${hex('fake')} blob 12\n{"kind":"release"}\nline2` });
+    const recRepeated = makeRec(key, 4, { detail: 'repeated blob payload' });
+    const recOtherRepo = makeRec('different-repo-key', 5, { detail: 'wrong repo' });
+
+    addRawNote('t-empty', '');
+    addRawNote('t-malformed', '{"kind":"release",');
+    addRawNote('t-raw-fake-header', `${hex('fake2')} blob 5\nhello\n`);
+    addRawNote('t-normal', JSON.stringify(recNormal));
+    addRawNote('t-multibyte', JSON.stringify(recMultibyte) + '\n');
+    addRawNote('t-embedded', JSON.stringify(recEmbedded, null, 2));
+    const repBlob1 = addRawNote('t-repeat-a', JSON.stringify(recRepeated));
+    const repBlob2 = addRawNote('t-repeat-b', JSON.stringify(recRepeated));
+    expect(repBlob1).toBe(repBlob2);
+    addRawNote('t-other-repo', JSON.stringify(recOtherRepo));
+    addRawNote('t-other-kind', JSON.stringify({ schema: 1, kind: 'ready', repo_key: key, pr: '42' }));
+    git(f.seed, 'push', '-q', 'origin', NOTES_REF);
+    git(f.work, 'fetch', '-q', 'origin', '+' + NOTES_REF + ':' + NOTES_REF);
+
+    // Reference sequential per-note reader (the exact legacy behavior).
+    const listed = git(f.work, 'notes', '--ref=' + NOTES_REF, 'list');
+    const expected: ReleaseRecord[] = [];
+    for (const line of listed.split('\n')) {
+      const blob = line.trim().split(/\s+/)[0];
+      if (!blob) continue;
+      const body = execFileSync('git', ['cat-file', 'blob', blob], { cwd: f.work, encoding: 'utf8', timeout: 30_000 });
+      try {
+        const r = JSON.parse(body) as ReleaseRecord;
+        if (r?.kind === 'release' && r.repo_key === key && /^[0-9a-f]{40}$/.test(r.sha)) expected.push(r);
+      } catch { continue; }
+    }
+    expected.sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''));
+
+    const actual = releaseRecords(gitIn(f.work), key);
+    expect(actual.ok, actual.ok ? '' : actual.error).toBe(true);
+    if (!actual.ok) return;
+    expect(actual.records).toEqual(expected);
+    expect(actual.records).toHaveLength(5);
+    expect(actual.records.find(r => r.sha === recMultibyte.sha)?.detail).toBe('café — 日本語 ✓ 🚀 multibyte');
+    expect(actual.records.find(r => r.sha === recEmbedded.sha)?.detail).toBe(recEmbedded.detail);
+    // Repeated OIDs emit distinct cloned objects, not aliased references.
+    const reps = actual.records.filter(r => r.sha === recRepeated.sha);
+    expect(reps).toHaveLength(2);
+    expect(reps[0]).not.toBe(reps[1]);
+  }, 30_000);
+
+  // Value: protects=every protocol anomaly in git cat-file --batch fails closed instead of returning partial or corrupted records;
+  // fails_when=identity mismatch, non-blob object, bad size, truncation, missing terminator, trailing bytes, or bad list OID passes silently;
+  // why_new=strict framing checks are essential to keep release holds fail-closed; seam=stubbed Git runner; no_claim=git binary bugs
+  test('fail-closed protocol verification rejects missing, wrong-oid, wrong-type, bad-size, truncated, unterminated, trailing-bytes, and invalid-oid inputs', () => {
+    const repoKey = 'repo-fail-closed';
+    const b1 = hex('b1');
+    const b2 = hex('b2');
+    const valid1 = frameBlob(b1, JSON.stringify(makeRec(repoKey, 1)));
+    const valid2 = frameBlob(b2, JSON.stringify(makeRec(repoKey, 2)));
+    const runWith = (listOut: string, batchBuf: Buffer) => {
+      const g: Git = (args) => {
+        if (args[0] === 'notes' && args.includes('list')) return { ok: true, out: listOut };
+        if (args[0] === 'cat-file' && args.includes('--batch')) return { ok: true, out: '', buf: batchBuf };
+        throw new Error('unexpected: ' + args.join(' '));
+      };
+      return releaseRecords(g, repoKey);
+    };
+    const twoList = `${b1} ${hex('t1')}\n${b2} ${hex('t2')}`;
+
+    expect(runWith(`not-an-oid ${hex('t1')}`, Buffer.alloc(0))).toMatchObject({ ok: false, error: expect.stringContaining('invalid object id') });
+    expect(runWith(twoList, Buffer.concat([valid1, Buffer.from(`${b2} missing\n`)]))).toMatchObject({ ok: false, error: expect.stringContaining('missing object') });
+    expect(runWith(twoList, Buffer.concat([valid2, valid1]))).toMatchObject({ ok: false, error: expect.stringContaining('unexpected object') });
+    expect(runWith(twoList, Buffer.concat([valid1, frameBlob(b2, 'tree-data', 'tree')]))).toMatchObject({ ok: false, error: expect.stringContaining('expected blob, got tree') });
+    expect(runWith(twoList, Buffer.from(`${b1} blob -5\n`))).toMatchObject({ ok: false, error: expect.stringContaining('invalid blob size') });
+    expect(runWith(twoList, Buffer.from(`${b1} blob 999999999999999999999\n`))).toMatchObject({ ok: false, error: expect.stringContaining('invalid blob size') });
+    expect(runWith(twoList, Buffer.from(`${b1} blob 10\nshort`))).toMatchObject({ ok: false, error: expect.stringContaining('truncated blob body') });
+    expect(runWith(twoList, Buffer.from(`${b1} blob 2\nabX`))).toMatchObject({ ok: false, error: expect.stringContaining('missing record terminator') });
+    expect(runWith(twoList, valid1)).toMatchObject({ ok: false, error: expect.stringContaining('truncated batch output') });
+    expect(runWith(twoList, Buffer.from(`${b1} blob 0`))).toMatchObject({ ok: false, error: expect.stringContaining('truncated batch header') });
+    expect(runWith(twoList, Buffer.from(`${b1} badheader\n`))).toMatchObject({ ok: false, error: expect.stringContaining('malformed batch header') });
+    expect(runWith(twoList, Buffer.concat([valid1, valid2, Buffer.from('extra')]))).toMatchObject({ ok: false, error: expect.stringContaining('unexpected trailing bytes') });
+  });
+
+  // Value: protects=fetchNotes hydrates note blobs in bulk on partial clones (filter: blob:none) both on fresh clones and when NOTES_REMOTE_REF was previously fetched without blobs;
+  // fails_when=fetchNotes inherits remote.origin.partialclonefilter=blob:none and forces per-blob promisor fetches during releaseRecords;
+  // why_new=actions/checkout in release-gate.yml uses filter: blob:none; seam=local bare origin with uploadpack.allowFilter=true; no_claim=GitHub HTTPS latency
+  test('fetchNotes hydrates note blobs in bulk on --filter=blob:none partial clones (fresh and pre-fetched) without clobbering partialclonefilter', () => {
+    const f = fixture();
+    git(f.origin, 'config', 'uploadpack.allowFilter', 'true');
+    git(f.origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+    const key = repoIdentity(f.work).key;
+    for (let i = 0; i < 6; i++) {
+      const target = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: f.seed, input: 'partial-note-' + i, encoding: 'utf8', timeout: 30_000 }).trim();
+      git(f.seed, 'notes', '--ref=' + NOTES_REF, 'add', '-f', '-m', JSON.stringify(makeRec(key, i)), target);
+    }
+    git(f.seed, 'push', '-q', 'origin', NOTES_REF);
+
+    // Path A: fresh --filter=blob:none partial clone -> fetchNotes hydrates all blobs in one --no-filter fetch.
+    const originUrl = pathToFileURL(f.origin).href;
+    const partialA = path.join(f.root, 'partial-a');
+    git(f.root, 'clone', '-q', '--filter=blob:none', originUrl, partialA);
+    const fetchedA = fetchNotes(partialA, 'origin');
+    expect(fetchedA.ok, fetchedA.detail).toBe(true);
+    const missingA = git(partialA, 'rev-list', '--objects', '--missing=print', '--no-object-names', '-1', NOTES_REF).split('\n').filter(l => l.startsWith('?'));
+    expect(missingA).toEqual([]);
+    expect(git(partialA, 'config', '--get', 'remote.origin.partialclonefilter')).toBe('blob:none');
+    const recsA = releaseRecords(gitIn(partialA), key);
+    expect(recsA.ok, recsA.ok ? '' : recsA.error).toBe(true);
+    if (recsA.ok) expect(recsA.records).toHaveLength(6);
+
+    // Path B: pre-existing partial clone whose remote notes ref was already fetched with blob:none -> fetchNotes detects missing blobs and refetches in bulk.
+    const partialB = path.join(f.root, 'partial-b');
+    git(f.root, 'clone', '-q', '--filter=blob:none', originUrl, partialB);
+    git(partialB, 'fetch', '--no-tags', '-q', 'origin', '+' + NOTES_REF + ':refs/notes/gstack-trains-origin');
+    const beforeB = git(partialB, 'rev-list', '--objects', '--missing=print', '--no-object-names', '-1', 'refs/notes/gstack-trains-origin').split('\n').filter(l => l.startsWith('?'));
+    expect(beforeB.length).toBeGreaterThan(0);
+    const fetchedB = fetchNotes(partialB, 'origin');
+    expect(fetchedB.ok, fetchedB.detail).toBe(true);
+    const afterB = git(partialB, 'rev-list', '--objects', '--missing=print', '--no-object-names', '-1', NOTES_REF).split('\n').filter(l => l.startsWith('?'));
+    expect(afterB).toEqual([]);
+    expect(git(partialB, 'config', '--get', 'remote.origin.partialclonefilter')).toBe('blob:none');
+    const recsB = releaseRecords(gitIn(partialB), key);
+    expect(recsB.ok, recsB.ok ? '' : recsB.error).toBe(true);
+    if (recsB.ok) expect(recsB.records).toHaveLength(6);
+  }, 30_000);
+
+  // Value: protects=releaseRecords recovers from ENOBUFS on oversized multi-OID chunks by splitting in half and retries a single oversized blob at 256 MiB while still failing closed on unrecoverable errors;
+  // fails_when=aggregate batch payloads >64 MiB permanently brick releaseRecords or non-overflow git errors silently retry;
+  // why_new=ENOBUFS chunk splitting and single-OID 256 MiB fallback protect shared refs/notes/gstack-trains with large non-release notes; seam=stubbed Git runner; no_claim=real 64 MiB allocation
+  test('adaptive ENOBUFS recovery splits oversized chunks, retries single oversized blobs at 256 MiB, and fails closed on non-overflow errors', () => {
+    const repoKey = 'repo-enobufs';
+    const count = 6;
+    const listLines: string[] = [];
+    const bodies = new Map<string, string>();
+    for (let i = 0; i < count; i++) {
+      const blob = hex('ov-blob-' + i);
+      listLines.push(`${blob} ${hex('ov-target-' + i)}`);
+      bodies.set(blob, JSON.stringify(makeRec(repoKey, i)));
+    }
+    const batchSizes: number[] = [];
+    const stubOverflow: Git = (args, opts) => {
+      if (args[0] === 'notes' && args.includes('list')) return { ok: true, out: listLines.join('\n') };
+      if (args[0] === 'cat-file' && args.includes('--batch')) {
+        const req = (opts?.input ?? '').split('\n').filter(Boolean);
+        batchSizes.push(req.length);
+        if (req.length > 2) return { ok: false, out: 'git: the output may be cut off (ENOBUFS, exit SIGTERM) (SPAWN_OUTPUT_INCOMPLETE)', enobufs: true };
+        return { ok: true, out: '', buf: Buffer.concat(req.map(id => frameBlob(id, bodies.get(id)!))) };
+      }
+      throw new Error('unexpected git call: ' + args.join(' '));
+    };
+    const res = releaseRecords(stubOverflow, repoKey);
+    expect(res.ok, res.ok ? '' : res.error).toBe(true);
+    if (!res.ok) return;
+    expect(res.records).toHaveLength(count);
+    // 6 -> ENOBUFS -> splits into 3 (ENOBUFS -> 1 + 2) and 3 (ENOBUFS -> 1 + 2).
+    expect(batchSizes).toEqual([6, 3, 1, 2, 3, 1, 2]);
+
+    // Single oversized blob >64 MiB retries once at 256 MiB; exceeding 256 MiB still fails closed.
+    const bigBlob = hex('big-blob');
+    const bigRec = makeRec(repoKey, 99);
+    const maxBuffers: Array<number | undefined> = [];
+    const stubSingleOk: Git = (args, opts) => {
+      if (args[0] === 'notes' && args.includes('list')) return { ok: true, out: `${bigBlob} ${hex('big-target')}` };
+      if (args[0] === 'cat-file' && args.includes('--batch')) {
+        maxBuffers.push(opts?.maxBuffer);
+        if ((opts?.maxBuffer ?? 64 * 1024 * 1024) < 256 * 1024 * 1024) {
+          return { ok: false, out: 'ENOBUFS (SPAWN_OUTPUT_INCOMPLETE)', enobufs: true };
+        }
+        return { ok: true, out: '', buf: frameBlob(bigBlob, JSON.stringify(bigRec)) };
+      }
+      throw new Error('unexpected: ' + args.join(' '));
+    };
+    const singleOk = releaseRecords(stubSingleOk, repoKey);
+    expect(singleOk.ok).toBe(true);
+    expect(maxBuffers).toEqual([undefined, 256 * 1024 * 1024]);
+
+    const stubSingleFail: Git = (args) => {
+      if (args[0] === 'notes' && args.includes('list')) return { ok: true, out: `${bigBlob} ${hex('big-target')}` };
+      return { ok: false, out: 'ENOBUFS (SPAWN_OUTPUT_INCOMPLETE)', enobufs: true };
+    };
+    expect(releaseRecords(stubSingleFail, repoKey)).toMatchObject({ ok: false, error: expect.stringContaining('ENOBUFS') });
+
+    // Non-overflow errors never split or retry.
+    let errCalls = 0;
+    const stubFatal: Git = (args) => {
+      if (args[0] === 'notes' && args.includes('list')) return { ok: true, out: listLines.join('\n') };
+      errCalls++;
+      return { ok: false, out: 'fatal: corrupt object database' };
+    };
+    expect(releaseRecords(stubFatal, repoKey)).toMatchObject({ ok: false, error: expect.stringContaining('corrupt object database') });
+    expect(errCalls).toBe(1);
+
+    // Real spawnSync ENOBUFS verification: gitIn raw mode flags enobufs=true and releaseRecords splits and recovers.
+    const fReal = fixture();
+    const keyReal = repoIdentity(fReal.work).key;
+    const rA = makeRec(keyReal, 10, { detail: 'a'.repeat(500) });
+    const rB = makeRec(keyReal, 11, { detail: 'b'.repeat(500) });
+    expect(persist(fReal.seed, [rA, rB], { remote: 'origin' }).pushed).toBe(true);
+    expect(fetchNotes(fReal.work, 'origin').ok).toBe(true);
+    const realGitRunner = gitIn(fReal.work);
+    const listedReal = realGitRunner(['notes', `--ref=${NOTES_REF}`, 'list']).out.split('\n').map(l => l.trim().split(/\s+/)[0]).filter(Boolean) as string[];
+    const directEnobufs = realGitRunner(['cat-file', '--batch', '--buffer'], { input: listedReal.join('\n') + '\n', raw: true, maxBuffer: 256 });
+    expect(directEnobufs.ok).toBe(false);
+    expect(directEnobufs.enobufs).toBe(true);
+    // Wrap real gitIn with a 1024-byte raw cap (fits 1 note ~850 bytes, overflows 2 notes ~1700 bytes).
+    const cappedRealGit: Git = (args, opts) => realGitRunner(args, opts?.raw && opts.maxBuffer === undefined ? { ...opts, maxBuffer: 1024 } : opts);
+    const recoveredReal = releaseRecords(cappedRealGit, keyReal);
+    expect(recoveredReal.ok, recoveredReal.ok ? '' : recoveredReal.error).toBe(true);
+    if (recoveredReal.ok) expect(recoveredReal.records.map(r => r.sha).sort()).toEqual([rA.sha, rB.sha].sort());
+  }, 30_000);
+
+  // Value: protects=fetchNotes refreshes fetched after --refetch so concurrent pushes to origin are merged and forgetNotes cannot destroy them, and fails closed when rev-list or --refetch fails;
+  // fails_when=stale fetched OID skips merging C2 and allows forgetNotes --force-with-lease to overwrite C2, or hydration errors return ok: true;
+  // why_new=catches concurrent-advance data loss and both new hydration error branches; seam=real partial clone + narrow PATH git shim; no_claim=Windows bash shim (POSIX-only)
+  test.skipIf(process.platform === 'win32')('fetchNotes refreshes fetched after --refetch on concurrent advance (protecting forgetNotes) and fails closed on hydration errors', () => {
+    const f = fixture();
+    git(f.origin, 'config', 'uploadpack.allowFilter', 'true');
+    git(f.origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+    const originUrl = pathToFileURL(f.origin).href;
+    const key = repoIdentity(f.work).key;
+    const rec1 = makeRec(key, 1);
+    const rec2 = makeRec(key, 2);
+    expect(persist(f.seed, [rec1], { remote: 'origin' }).pushed).toBe(true);
+
+    // Seed partial clone with blobless C1 in both NOTES_REMOTE_REF and NOTES_REF.
+    const partial = path.join(f.root, 'partial-race');
+    git(f.root, 'clone', '-q', '--filter=blob:none', originUrl, partial);
+    git(partial, 'fetch', '--no-tags', '-q', 'origin', '+' + NOTES_REF + ':refs/notes/gstack-trains-origin');
+    const c1 = git(partial, 'rev-parse', 'refs/notes/gstack-trains-origin');
+    git(partial, 'update-ref', NOTES_REF, c1);
+
+    // Resolve the real git binary outside any PATH wrapper, and restore PATH inside each shim to avoid recursion.
+    const execPathGit = path.join(execFileSync('git', ['--exec-path'], { encoding: 'utf8', timeout: 10_000 }).trim(), 'git');
+    const realGit = fs.existsSync(execPathGit) ? execPathGit : execFileSync('which', ['git'], { encoding: 'utf8', timeout: 10_000 }).trim();
+    const marker = path.join(f.root, 'advanced.flag');
+    const shimDir = path.join(f.root, 'git-shim');
+    fs.mkdirSync(shimDir, { recursive: true });
+    const shim = path.join(shimDir, 'git');
+    const pushScript = path.join(f.root, 'push-rec2.sh');
+    // Pre-write rec2 on seed (unpushed) so the shim just runs git push when --refetch fires.
+    expect(persist(f.seed, [rec2], { push: false }).pushed).toBe(false);
+    const prevPath = process.env.PATH ?? '';
+    const qPrevPath = prevPath.replace(/'/g, "'\\''");
+    fs.writeFileSync(pushScript, `#!/usr/bin/env bash\nset -e\nPATH='${qPrevPath}' "${realGit}" -C "${f.seed}" push -q origin "${NOTES_REF}:${NOTES_REF}"\n`, { mode: 0o755 });
+    try {
+      // 1. Concurrent push between initial fetch and --refetch: fetchNotes must merge C2, and forgetNotes(rec1) must preserve rec2 on origin.
+      fs.writeFileSync(shim, `#!/usr/bin/env bash
+for a in "$@"; do
+  if [ "$a" = "--refetch" ] && [ ! -f "${marker}" ]; then
+    touch "${marker}"
+    PATH='${qPrevPath}' "${pushScript}"
+    break
+  fi
+done
+PATH='${qPrevPath}' exec "${realGit}" "$@"
+`, { mode: 0o755 });
+      process.env.PATH = `${shimDir}:${prevPath}`;
+      const fetched = fetchNotes(partial, 'origin');
+      expect(fetched.ok, fetched.detail).toBe(true);
+      const recsAfter = releaseRecords(gitIn(partial), key);
+      expect(recsAfter.ok).toBe(true);
+      if (recsAfter.ok) expect(recsAfter.records.map(r => r.sha).sort()).toEqual([rec1.sha, rec2.sha].sort());
+      // Remove rec1 via forgetNotes; rec2 MUST survive on origin.
+      const forgotten = forgetNotes(partial, [noteName(rec1)], 'origin');
+      expect(forgotten.pushed, forgotten.detail).toBe(true);
+      process.env.PATH = prevPath;
+      const verifyDir = path.join(f.root, 'verify-after-forget');
+      git(f.root, 'clone', '-q', originUrl, verifyDir);
+      expect(fetchNotes(verifyDir, 'origin').ok).toBe(true);
+      const onOrigin = releaseRecords(gitIn(verifyDir), key);
+      expect(onOrigin.ok).toBe(true);
+      if (onOrigin.ok) expect(onOrigin.records.map(r => r.sha)).toEqual([rec2.sha]);
+
+      // 2. Negative path: rev-list --missing=print failure fails closed without advancing NOTES_REF.
+      const partialFailRev = path.join(f.root, 'partial-fail-rev');
+      git(f.root, 'clone', '-q', '--filter=blob:none', originUrl, partialFailRev);
+      git(partialFailRev, 'fetch', '--no-tags', '-q', 'origin', '+' + NOTES_REF + ':refs/notes/gstack-trains-origin');
+      fs.writeFileSync(shim, `#!/usr/bin/env bash
+if [ "$1" = "rev-list" ]; then echo "fatal: simulated rev-list failure" >&2; exit 128; fi
+PATH='${qPrevPath}' exec "${realGit}" "$@"
+`, { mode: 0o755 });
+      process.env.PATH = `${shimDir}:${prevPath}`;
+      const revFail = fetchNotes(partialFailRev, 'origin');
+      expect(revFail.ok).toBe(false);
+      expect(revFail.detail).toContain('rev-list');
+      process.env.PATH = prevPath;
+      expect(gitIn(partialFailRev)(['rev-parse', '--verify', '--quiet', NOTES_REF]).ok).toBe(false);
+
+      // 3. Negative path: fetch --refetch failure fails closed without advancing NOTES_REF.
+      fs.writeFileSync(shim, `#!/usr/bin/env bash
+for a in "$@"; do
+  if [ "$a" = "--refetch" ]; then echo "fatal: simulated refetch failure" >&2; exit 128; fi
+done
+PATH='${qPrevPath}' exec "${realGit}" "$@"
+`, { mode: 0o755 });
+      process.env.PATH = `${shimDir}:${prevPath}`;
+      const rfFail = fetchNotes(partialFailRev, 'origin');
+      expect(rfFail.ok).toBe(false);
+      expect(rfFail.detail).toContain('--refetch');
+      process.env.PATH = prevPath;
+      expect(gitIn(partialFailRev)(['rev-parse', '--verify', '--quiet', NOTES_REF]).ok).toBe(false);
+    } finally {
+      process.env.PATH = prevPath;
+    }
+  }, 30_000);
 });
