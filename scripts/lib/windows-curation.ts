@@ -55,6 +55,7 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
   { file: 'test/port-parity-gaps.test.ts', reason: 'the plan --verify loop applies LF file-part patches with git apply --index inside a private worktree, which is unproven under windows-latest core.autocrlf; the parity, gaps and verify paths are exercised end to end on Linux and macOS' },
   { file: 'test/port-verification-hardening.test.ts', reason: 'exercises plan --verify private worktree patch application and POSIX bun --config=/dev/null / linker diagnostic fixtures; the full adversarial suite runs on Linux and macOS' },
   { file: 'test/port-cut-and-revert-guard.test.ts', reason: 'exercises POSIX symlinks (file-to-symlink type-change guard), executable 0o755 mode preservation across 3-way merge-tree cuts, and LF file_parts worktree materialization; the full cut and content-guard suite runs on Linux and macOS' },
+  { file: 'test/merge-queue.test.ts', reason: 'isolates GitHub and local train-note reads using extensionless POSIX gh and git shims; native Windows resolves gh.exe instead' },
   { file: 'test/ship-queue-land-direct.test.ts', reason: 'the same extensionless node gh shim as test/ship-queue-land.test.ts; windows-latest launches the runner\'s gh.exe instead (no GH_TOKEN), so every land case fails (windows-scoped-shard, run 41720760327); land is a controller command run on Linux and macOS' },
   { file: 'test/ship-queue-land.test.ts', reason: 'its gh shim is an extensionless #!/usr/bin/env node script on a colon-joined PATH, which windows-latest cannot launch, so land reaches the real gh (no GH_TOKEN) and every case fails (windows-free-shard 6, run 40824965988); land is a controller command run on Linux and macOS' },
   // Like test/paid-rerun.test.ts (excluded by pattern), it replays a gate capture through the paid lane's --report and --rerun-plan CLI.
@@ -559,6 +560,14 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
     reason: 'split from test/branch-review-rounds.test.ts: runs bin/gstack-review-dispatch, gstack-review-plan, gstack-ship-preflight, gstack-ship-receipt, and gstack-review-log (shebangs) with POSIX gh shims, like the other review-pass files',
   },
   {
+    file: 'test/branch-review-ruled-edits-cap.test.ts',
+    reason: 'runs bin/gstack-review-dispatch, gstack-review-plan, gstack-approvals, gstack-review-log, and gstack-ship-receipt (shebangs) under describe.skipIf(win32), like the other branch-review CLI regression files',
+  },
+  {
+    file: 'test/branch-review-ruled-readonly-guards.test.ts',
+    reason: 'runs bin/gstack-review-dispatch, gstack-review-plan, gstack-approvals, gstack-review-log, and gstack-ship-receipt (shebangs) under describe.skipIf(win32), like the other branch-review CLI regression files',
+  },
+  {
     file: 'browse/test/address-guard.test.ts',
     reason: 'Bun crashes on windows-latest (bun.report, KERNEL32) while the public-only guard relays its SOCKS5 test connections (PR #4888 windows-scoped-shard, run 46198225599); public-only mode targets Linux and macOS like its e2e file, which skips Windows',
   },
@@ -647,6 +656,10 @@ export const KNOWN_WINDOWS_SAFE: Array<{ file: string; reason: string }> = [
   {
     file: 'test/claude-code-windows-job.test.ts',
     reason: 'invokes Bun directly; verifies Windows job containment at the standalone CLI boundary',
+  },
+  {
+    file: 'test/review-convergence.test.ts',
+    reason: 'runs the pure 30-vector convergence parity suite, 10 behavioral scenarios, and platform-neutral shadow telemetry tests on Windows while gating POSIX bin/gstack-review-dispatch shebang CLI and symlink checks behind skipIf(win32)',
   },
   {
     file: 'test/claude-code-runner.test.ts',

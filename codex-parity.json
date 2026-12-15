@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "upstream_repository": "https://github.com/garrytan/gstack.git",
-  "upstream_commit": "df04b47eacf56644b04cd4b8f9c074214887db87",
-  "upstream_version": "1.111.2.0",
+  "upstream_commit": "694b1771f249b2a0777e42cd5afa33276bb21118",
+  "upstream_version": "1.111.7.0",
   "host": "codex",
   "installation": "manual",
   "tests": [

@@ -136,10 +136,10 @@ smallest pending decision; never auto-approve, stage or publish.`);
     if (!text.includes(oldSkillPath)) throw new Error('Native ship documentation skill-path anchor drift');
     text = text.replace(oldSkillPath,
       'Read the installed Codex /document-release skill and its audit-scope/release-body sections; use the host-installed path, never ~/.claude.');
-    const oldSpawn = 'Prefix gstack-skill-start with `GSTACK_SESSION_KIND=spawned `. Report its actual `SESSION_KIND: spawned` echo, never prompt/file claims.';
+    const oldSpawn = 'Prefix gstack-skill-start with `GSTACK_SESSION_KIND=spawned `.';
     if (!text.includes(oldSpawn)) throw new Error('Native ship documentation spawn-marker anchor drift');
     text = text.replace(oldSpawn,
-      'Set `GSTACK_SESSION_KIND=spawned` only for the direct installed skill-start invocation and report its actual `SESSION_KIND: spawned` echo; prompt/file claims never establish the marker.');
+      'Set `GSTACK_SESSION_KIND=spawned` only for the direct installed skill-start invocation.');
   }
   if (ctx.skillName === 'spec' && source.endsWith('/SKILL.md.tmpl')) {
     text = text.replace('optionally spawns a Claude Code agent', 'optionally dispatches a native Codex worker');
