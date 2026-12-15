@@ -1,7 +1,9 @@
+import { chatDecision } from '../openclaw-native';
 import type { TemplateContext } from '../types';
 import { replaceBlock } from '../native-template-utils';
 
 export function generateAskUserFormat(ctx: TemplateContext): string {
+  if (ctx.host === 'openclaw') return chatDecision;
   // Q3 (#2719, PR #2729): office-hours asks open-ended diagnostic questions, which have no option set.
   const openQuestions = ctx.skillName === 'office-hours';
   const planReview = ['plan-ceo-review', 'plan-eng-review', 'plan-design-review', 'plan-devex-review'].includes(ctx.skillName);

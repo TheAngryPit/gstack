@@ -1,3 +1,4 @@
+import { chatDecision } from '../openclaw-native';
 import type { TemplateContext } from '../types';
 import { getHostConfig } from '../../../hosts/index';
 import { generateModelOverlay } from '../model-overlay';
@@ -50,7 +51,7 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
     '```bash',
     `${ctx.paths.binDir}/gstack-skill-end --skill SKILL_NAME --outcome OUTCOME --session-id ID --tel-start TS --used-browse YN --error-message "E" --failed-step "S" --exit-reason R --invoked I --model-family F --checks C 2>/dev/null || true`,
     '```',
-    ctx.host === 'codex'
+    ctx.host === 'openclaw' ? chatDecision : ctx.host === 'codex'
       ? `## Native Codex decisions
 In plan mode follow the actual developer-controlled plan contract; prose does not change collaboration mode.
 Use the advertised native optional-input schema (\`request_user_input\` when available). For permissions use a plain-text question and honor native approvals. Read ${refPath} for the full decision format before asking.`

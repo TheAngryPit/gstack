@@ -1,5 +1,7 @@
 import type { TemplateContext } from './types';
 
+export const chatDecision = 'Ask one decision at a time in chat. Explain the trade-off and recommendation, then wait. With no human reply, leave the decision pending. A chat answer cannot grant tool permissions or change host mode.';
+
 export const reviewer = 'Dispatch via sessions_spawn with a fresh context (runtime subagent) only when delegation is authorised and available. Keep the configured agent and model routing. Send only the approved evidence, scope and criteria. Exclude secrets, history and unrelated data. Require read-only review without further delegation. Track the returned run ID and await its matching final report via completion events. Acceptance is not completion. On refusal, missing evidence, timeout or failure mark coverage incomplete. Never substitute a different provider or count self-review as independent.';
 
 export function openClawStep(name: string): string | undefined {

@@ -19,7 +19,7 @@ test('OpenClaw uses upstream careful and the active freeze lease without running
   }});
   const run = (toolName: string, params: Record<string,string>, agentId = 'test') => check({ toolName, params }, {agentId});
   const freeze = (...args: string[]) => execFileSync('/bin/bash', [join(root,'freeze/bin/freeze-state.sh'), ...args],
-    { encoding: 'utf8', env: { ...process.env, GSTACK_STATE_ROOT: stateRoot } });
+    { timeout: 5000, encoding: 'utf8', env: { ...process.env, GSTACK_STATE_ROOT: stateRoot } });
   const owner = freeze('acquire', allowed).match(/FREEZE_OWNER=(\w+)/)![1];
   try {
     expect(await run('exec', {command:'pwd'})).toBeUndefined();
@@ -37,7 +37,7 @@ test('OpenClaw uses upstream careful and the active freeze lease without running
 test('OpenClaw renders native reviews, scoped memory and honest guard instructions', () => {
   const root = resolve(import.meta.dir, '..');
   const out = mkdtempSync(join(tmpdir(), 'gstack-oc-render-'));
-  execFileSync(process.execPath, ['scripts/gen-skill-docs.ts', '--host', 'openclaw', '--out-dir', out], { cwd: root });
+  execFileSync(process.execPath, ['scripts/gen-skill-docs.ts', '--host', 'openclaw', '--out-dir', out], { cwd: root, timeout: 20000 });
   const read = (skill: string, file = 'SKILL.md') => readFileSync(join(out,'.openclaw','skills','gstack-' + skill,file), 'utf8');
   for (const skill of ['ship','review']) {
     const army = read(skill,'sections/review-army.md');
@@ -51,6 +51,7 @@ test('OpenClaw renders native reviews, scoped memory and honest guard instructio
   }
   expect(read('setup-gbrain')).toContain('existing OpenClaw MCP binding');
   expect(read('office-hours')).toContain('GBrain MCP connection');
+  expect(read('review','sections/preamble.md')).toContain('Ask one decision at a time');
   expect(read('freeze')).toContain('advisory');
   expect(read('plan-eng-review')).not.toContain('ExitPlanMode');
 }, 30000);

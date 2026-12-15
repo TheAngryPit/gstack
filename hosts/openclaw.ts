@@ -11,7 +11,9 @@ const openclaw = defineHost({
   ],
   toolRewrites: {
     ...EXEC_STYLE_TOOL_REWRITES,
-    AskUserQuestion: 'a direct question in chat',
+    'call AskUserQuestion': 'ask in chat',
+    'call ExitPlanMode': 'request plan approval',
+    AskUserQuestion: 'chat question',
     ExitPlanMode: 'plan approval',
   },
 
