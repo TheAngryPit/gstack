@@ -2,7 +2,9 @@ import type { TemplateContext } from './types';
 
 export const chatDecision = 'Ask one decision at a time only for unresolved choices. Prefer callable ask_user, otherwise an enabled native question tool or plain chat. Wait for an explicit answer. Never duplicate a question or treat a reply as tool permission.';
 
-export const reviewer = 'Dispatch via sessions_spawn with a fresh context (runtime subagent) only when delegation is authorised and available. Keep the configured agent and model routing. Send only the approved evidence, scope and criteria. Exclude secrets, history and unrelated data. Require read-only review without further delegation. Track the returned run ID and await its matching final report via completion events. Acceptance is not completion. On refusal, missing evidence, timeout or failure mark coverage incomplete. Never substitute a different provider or count self-review as independent.';
+export const openClawWorker = 'Dispatch via sessions_spawn with a fresh subagent context only when authorised and available. Preserve configured routing. Send only the authorised scope, evidence, allowed operations and output contract. Exclude secrets, history and unrelated data. Track runId. When waiting, use sessions_yield if available or end the turn and resume on matching completion. Acceptance is not completion. Do not retry while a worker may still be active.';
+
+export const reviewer = openClawWorker + ' Require read-only review without further delegation. On refusal, missing evidence, timeout or failure mark coverage incomplete. Never substitute a different provider or count self-review as independent.';
 
 export function openClawStep(name: string): string | undefined {
   switch (name) {
@@ -47,7 +49,7 @@ export function openClawTemplate(text: string, ctx: TemplateContext, source: str
   const body = text.indexOf('\n---\n');
   if (body < 0) return text;
   if (ctx.skillName.startsWith('plan-') || ctx.skillName === 'autoplan') {
-    return text.slice(0, body + 5) + '\nKeep this review read-only apart from authorised planning artifacts. ' + chatDecision + ' Honour an active host plan mode and its native approval flow. If approval is required, present the exact plan and scope, offer approve, revise or stop, and wait for the operator. Prior approval covers unchanged scope. A suggestion, timeout or dispatch receipt is not consent. Hidden workers return pending decisions to the parent. Stop before implementation when the host or task requires it. This is a workflow instruction, not a sandbox.\n' + text.slice(body + 5);
+    return text.slice(0, body + 5) + '\nKeep this review read-only apart from authorised planning artifacts. ' + chatDecision + ' The completion check verifies deliverables and never asks for approval again. Honour an active host plan mode and its native approval flow. If approval is required, present the exact plan and scope, offer approve, revise or stop, and wait for the operator. Prior approval covers unchanged scope. A suggestion, timeout or dispatch receipt is not consent. Hidden workers return pending decisions to the parent. Stop before implementation when the host or task requires it. This is a workflow instruction, not a sandbox.\n' + text.slice(body + 5);
   }
   const replace = (value: string) => {
     const description = ctx.skillName === 'setup-gbrain' ? 'Verify an existing OpenClaw GBrain MCP connection and its read scope.'
@@ -57,7 +59,7 @@ export function openClawTemplate(text: string, ctx: TemplateContext, source: str
   if (ctx.skillName === 'setup-gbrain') return replace(
     'Check the existing OpenClaw MCP binding for the requested brain. Confirm the intended identity, source and permissions with a scoped search and read of a known page. Report any mismatch or unavailable tool. If unbound, ask which existing connection to use. Do not register another client, create a database, change accounts or enable sync as part of this check.');
   if (['freeze', 'unfreeze', 'guard', 'careful'].includes(ctx.skillName)) return replace(
-    'OpenClaw defaults to advisory checks. Confirm the active gstack-guard plugin, agent scope and state root before claiming enforcement. The plugin checks exec commands and edit/write paths only. Shell writes and other tools are outside the file boundary. ' +
+    'OpenClaw defaults to advisory checks. Confirm the active gstack-guard plugin, agent scope and state root before claiming enforcement. The plugin screens exec and checks edit/write paths. During a freeze it blocks apply_patch. Use scoped edit/write instead. Shell writes and other tools are outside the file boundary. ' +
     (ctx.skillName === 'careful' ? 'Check for destructive operations before execution. A blocked command must remain blocked.' :
     'Use the trusted installation’s freeze/bin/freeze-state.sh with the same GSTACK_STATE_ROOT as the plugin. The boundary affects every session sharing this root. Confirm ownership and scope before changing it. ' +
     (ctx.skillName === 'unfreeze' ? 'Release only the current owner’s lease with release OWNER. Verify the result.' : 'Confirm the directory with the operator. Run acquire with its quoted absolute path, retain the returned owner for release and verify the boundary. Never overwrite an existing lease.')));

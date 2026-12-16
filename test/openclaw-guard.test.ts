@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync } from 'node:fs';
+import { readdirSync, readFileSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import guard from '../hosts/openclaw-guard/index.ts';
@@ -22,6 +22,8 @@ test('OpenClaw uses upstream careful and the active freeze lease without running
     { timeout: 5000, encoding: 'utf8', env: { ...process.env, GSTACK_STATE_ROOT: stateRoot } });
   const owner = freeze('acquire', allowed).match(/FREEZE_OWNER=(\w+)/)![1];
   try {
+    expect((await run('apply_patch', {input:'patch'}))?.block).toBe(true);
+    expect(await run('apply_patch', {input:'patch'}, 'other')).toBeUndefined();
     expect(await run('exec', {command:'pwd'})).toBeUndefined();
     expect((await run('exec', {command:'rm -rf /'}))?.block).toBe(true);
     expect(await run('exec', {command:'rm -rf /'}, 'other')).toBeUndefined();
@@ -31,6 +33,8 @@ test('OpenClaw uses upstream careful and the active freeze lease without running
   } finally {
     freeze('release', owner);
   }
+  expect(await run('apply_patch', {input:'patch'})).toBeUndefined();
+  expect(await run('edit', {path:'relative'})).toBeUndefined();
   expect(await run('edit', {path:join(stateRoot,'b')})).toBeUndefined();
 });
 
@@ -39,6 +43,14 @@ test('OpenClaw renders native reviews, scoped memory and honest guard instructio
   const out = mkdtempSync(join(tmpdir(), 'gstack-oc-render-'));
   execFileSync(process.execPath, ['scripts/gen-skill-docs.ts', '--host', 'openclaw', '--out-dir', out], { cwd: root, timeout: 20000 });
   const read = (skill: string, file = 'SKILL.md') => readFileSync(join(out,'.openclaw','skills','gstack-' + skill,file), 'utf8');
+  const skills = join(out, '.openclaw', 'skills');
+  for (const file of readdirSync(skills, {recursive:true, encoding:'utf8'}).filter(f => f.endsWith('.md'))) {
+    expect(readFileSync(join(skills, file), 'utf8'), file).not.toMatch(/run_in_background|subagent_type|TaskStop|EXIT PLAN MODE GATE|call plan approval/);
+  }
+  expect(read('ship','sections/plan-completion.md')).not.toMatch(/\$HOME\/\.(claude|codex)\/plans/);
+  expect(read('ship','sections/adversarial.md')).not.toContain('both Claude and Codex agree');
+  for (const file of ['test-coverage', 'documentation', 'greptile', 'plan-completion'])
+    expect(read('ship', 'sections/' + file + '.md')).toContain('sessions_yield');
   for (const skill of ['ship','review']) {
     const army = read(skill,'sections/review-army.md');
     expect(army).toContain('sessions_spawn');

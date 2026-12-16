@@ -1,4 +1,4 @@
-import { openClawTemplate } from './openclaw-native';
+import { openClawTemplate, openClawWorker } from './openclaw-native';
 import type { TemplateContext } from './types';
 import { adaptAutoplan } from './autoplan';
 import { replaceBlock } from './native-template-utils';
@@ -21,6 +21,7 @@ cancellation is uncertain, pause and report it. Native refusals remain binding.`
 /** Adapt dispatch at the source-template seam; all other hosts keep original bytes. */
 export function adaptNativeTemplate(text: string, ctx: TemplateContext, source: string): string {
   if (ctx.host === 'openclaw') {
+    if (ctx.skillName === 'ship') return adaptShipWorkers(text, ctx, source.replaceAll('\\', '/'));
     if (ctx.skillName === 'autoplan') text = adaptAutoplan(text, ctx, source.replaceAll('\\', '/')).replaceAll(/\bCodex\b/g, 'OpenClaw');
     return openClawTemplate(text, ctx, source);
   }
@@ -77,75 +78,7 @@ ${nativeWorker}
 The controller owns merging and release gates. Preserve each lane's deadline,
 owner and recovery state. A worker or queue receipt grants no merge authority.`);
   }
-  if (ctx.skillName === 'ship' && /\/(?:test-coverage|plan-completion|greptile)\.md\.tmpl$/.test(source)) {
-    if (source.endsWith('/test-coverage.md.tmpl')) {
-      text = replaceBlock(text, '### Shared subagent dispatch', '**Generation allowance:**',
-        `### Shared native worker dispatch
-
-For Steps 7, 8 and 10, use the fresh-context API advertised by this Codex
-session. Preserve the main model; when the API is \`collaboration.spawn_agent\`,
-use \`fork_turns: "none"\` and omit model/effort overrides unless selected by
-authorised routing. Wait for actual terminal completion before using a result.
-Wait for its LAST-line JSON before applying the coverage gate.
-Do not invoke the target recursively as a skill. Inline execution is allowed
-only under the section's documented fallback after the failed worker is confirmed
-stopped.
-
-${nativeWorker}`);
-      text = replaceBlock(text,
-        '   dispatch one read-only Agent (`subagent_type: "general-purpose"`,',
-        'with no generation permission; it uses no generation',
-        `   dispatch one read-only native reviewer using this session's advertised
-   fresh-context API with no generation permission; it uses no generation`);
-    } else if (source.endsWith('/plan-completion.md.tmpl')) {
-      text = replaceBlock(text,
-        '**Dispatch this step as a subagent** using Agent, `subagent_type: "general-purpose"`\nand `run_in_background: false`. Use Step 7\'s shared foreground-dispatch rule.',
-        'The child reads the plan and every referenced',
-        `**Dispatch this step as a fresh native worker** through the session's
-advertised context API. Follow Step 7's shared native-worker rule. Preserve the
-selected model, wait for terminal completion, and use only a valid returned result.
-
-${nativeWorker}`);
-    } else {
-      text = replaceBlock(text,
-        'Dispatch a subagent through Agent with `subagent_type: "general-purpose"` and\n`run_in_background: false`, using Step 7\'s shared foreground-dispatch rule.',
-        "It fetches and classifies every configured bot's comments,",
-        `Dispatch a fresh native reviewer through the session's advertised context
-API, using Step 7's shared native-worker rule. Wait for actual completion and
-validate the returned contract before acting.
-
-${nativeWorker}`);
-    }
-  }
-  if (ctx.skillName === 'ship' && source.endsWith('/sections/documentation.md.tmpl')) {
-    text = replaceBlock(text,
-      '**Dispatch /document-release as a subagent** with the Agent tool (never Skill),',
-      '{{FOREGROUND_DISPATCH_NOTE}}',
-      `**Dispatch /document-release as a native Codex worker** using the advertised
-native worker API (never invoke the Skill tool recursively). Preserve this section's
-candidate, attempt budget, edit/read-only mode, file ownership, freshness checks,
-protected-file rules and parent validation gates.
-
-${nativeWorker}
-
-The parent owns the bounded candidate and any required operator decisions. A worker
-must return risky or permission-dependent changes as blocked with exact paths and the
-smallest pending decision; never auto-approve, stage or publish.`);
-    const foregroundNote = '{{FOREGROUND_DISPATCH_NOTE}}';
-    if (!text.includes(foregroundNote)) throw new Error('Native ship documentation wait-note anchor drift');
-    text = text.replace(foregroundNote,
-      'Use the native worker API and wait for actual completion before validating the typed result. A launch handle is not a completed audit.');
-    text = text.replace('> Execute /document-release as a SPAWNED ship-owned subagent.',
-      '> Execute /document-release as a spawned, ship-owned native worker.');
-    const oldSkillPath = 'Read `${HOME}/.claude/skills/gstack/document-release/SKILL.md` and its sections.';
-    if (!text.includes(oldSkillPath)) throw new Error('Native ship documentation skill-path anchor drift');
-    text = text.replace(oldSkillPath,
-      'Read the installed Codex /document-release skill and its audit-scope/release-body sections; use the host-installed path, never ~/.claude.');
-    const oldSpawn = 'Prefix gstack-skill-start with `GSTACK_SESSION_KIND=spawned `.';
-    if (!text.includes(oldSpawn)) throw new Error('Native ship documentation spawn-marker anchor drift');
-    text = text.replace(oldSpawn,
-      'Set `GSTACK_SESSION_KIND=spawned` only for the direct installed skill-start invocation.');
-  }
+  if (ctx.skillName === 'ship') text = adaptShipWorkers(text, ctx, source);
   if (ctx.skillName === 'spec' && source.endsWith('/SKILL.md.tmpl')) {
     text = text.replace('optionally spawns a Claude Code agent', 'optionally dispatches a native Codex worker');
   }
@@ -411,6 +344,81 @@ documentation review. A missing answer is pending, never approval.`);
   }
   if (ctx.skillName === 'sync-gbrain' && source.endsWith('/SKILL.md.tmpl')) {
     text = text.replace(/- \*\*`engine-locked`\*\*:[\s\S]*?(?=\n- \*\*)/, '- **`engine-locked`**: the database is owned by another process. Identify the exact\n  existing owner and supported lifecycle path; do not stop or kill a process from\n  this status alone. Continue through the established CLI/stdio connection when\n  supported. If repair requires a restart, pause for the exact ownership and\n  authority decision; preserve current source, provider, and live database.\n');
+  }
+  return text;
+}
+
+function adaptShipWorkers(text: string, ctx: TemplateContext, source: string): string {
+  const worker = ctx.host === 'openclaw' ? openClawWorker : nativeWorker;
+  const host = ctx.host === 'openclaw' ? 'OpenClaw' : 'Codex';
+  if (ctx.skillName === 'ship' && /\/(?:test-coverage|plan-completion|greptile)\.md\.tmpl$/.test(source)) {
+    if (source.endsWith('/test-coverage.md.tmpl')) {
+      text = replaceBlock(text, '### Shared subagent dispatch', '**Generation allowance:**',
+        `### Shared native worker dispatch
+
+${ctx.host === 'openclaw' ? 'For Steps 7, 8 and 10, follow the OpenClaw worker contract below.' : `For Steps 7, 8 and 10, use the fresh-context API advertised by this Codex
+session. Preserve the main model; when the API is \`collaboration.spawn_agent\`,
+use \`fork_turns: "none"\` and omit model/effort overrides unless selected by
+authorised routing. Wait for actual terminal completion before using a result.`}
+Wait for its LAST-line JSON before applying the coverage gate.
+Do not invoke the target recursively as a skill. Inline execution is allowed
+only under the section's documented fallback after the failed worker is confirmed
+stopped.
+
+${worker}`);
+      text = replaceBlock(text,
+        '   dispatch one read-only Agent (`subagent_type: "general-purpose"`,',
+        'with no generation permission; it uses no generation',
+        `   dispatch one read-only native reviewer using this session's advertised
+   fresh-context API with no generation permission; it uses no generation`);
+    } else if (source.endsWith('/plan-completion.md.tmpl')) {
+      text = replaceBlock(text,
+        '**Dispatch this step as a subagent** using Agent, `subagent_type: "general-purpose"`\nand `run_in_background: false`. Use Step 7\'s shared foreground-dispatch rule.',
+        'The child reads the plan and every referenced',
+        `**Dispatch this step as a fresh native worker** through the session's
+advertised context API. Follow Step 7's shared native-worker rule. Preserve the
+selected model, wait for terminal completion, and use only a valid returned result.
+
+${worker}`);
+    } else {
+      text = replaceBlock(text,
+        'Dispatch a subagent through Agent with `subagent_type: "general-purpose"` and\n`run_in_background: false`, using Step 7\'s shared foreground-dispatch rule.',
+        "It fetches and classifies every configured bot's comments,",
+        `Dispatch a fresh native reviewer through the session's advertised context
+API, using Step 7's shared native-worker rule. Wait for actual completion and
+validate the returned contract before acting.
+
+${worker}`);
+    }
+  }
+  if (ctx.skillName === 'ship' && source.endsWith('/sections/documentation.md.tmpl')) {
+    text = replaceBlock(text,
+      '**Dispatch /document-release as a subagent** with the Agent tool (never Skill),',
+      '{{FOREGROUND_DISPATCH_NOTE}}',
+      `**Dispatch /document-release as a native ${host} worker** using the advertised
+native worker API (never invoke the Skill tool recursively). Preserve this section's
+candidate, attempt budget, edit/read-only mode, file ownership, freshness checks,
+protected-file rules and parent validation gates.
+
+${worker}
+
+The parent owns the bounded candidate and any required operator decisions. A worker
+must return risky or permission-dependent changes as blocked with exact paths and the
+smallest pending decision; never auto-approve, stage or publish.`);
+    const foregroundNote = '{{FOREGROUND_DISPATCH_NOTE}}';
+    if (!text.includes(foregroundNote)) throw new Error('Native ship documentation wait-note anchor drift');
+    text = text.replace(foregroundNote,
+      'Use the native worker API and wait for actual completion before validating the typed result. A launch handle is not a completed audit.');
+    text = text.replace('> Execute /document-release as a SPAWNED ship-owned subagent.',
+      '> Execute /document-release as a spawned, ship-owned native worker.');
+    const oldSkillPath = 'Read `${HOME}/.claude/skills/gstack/document-release/SKILL.md` and its sections.';
+    if (!text.includes(oldSkillPath)) throw new Error('Native ship documentation skill-path anchor drift');
+    text = text.replace(oldSkillPath,
+      'Read the installed ' + host + ' /document-release skill and its audit-scope/release-body sections; use the host-installed path, never ~/.claude.');
+    const oldSpawn = 'Prefix gstack-skill-start with `GSTACK_SESSION_KIND=spawned `.';
+    if (!text.includes(oldSpawn)) throw new Error('Native ship documentation spawn-marker anchor drift');
+    text = text.replace(oldSpawn,
+      'Set `GSTACK_SESSION_KIND=spawned` only for the direct installed skill-start invocation.');
   }
   return text;
 }

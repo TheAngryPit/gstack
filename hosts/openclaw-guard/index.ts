@@ -1,3 +1,4 @@
+import { lstat } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { isAbsolute, join } from 'node:path';
 
@@ -30,10 +31,20 @@ export default {
     if (!isAbsolute(root) || !isAbsolute(stateRoot) || !agents.length)
       throw new Error('Configure absolute gstack paths and explicit agents');
     api.on('before_tool_call', async ({ toolName, params }, ctx) => {
-      if (!['exec', 'edit', 'write'].includes(toolName)) return;
+      if (!['exec', 'edit', 'write', 'apply_patch'].includes(toolName)) return;
       if (!ctx.agentId) return deny('Cannot determine gstack guard scope');
       if (!agents.includes(ctx.agentId)) return;
       const shell = toolName === 'exec';
+      if (!shell) {
+        try {
+          await lstat(join(stateRoot, 'freeze-dir.txt'));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+          return deny('Cannot determine freeze state');
+        }
+        if (toolName === 'apply_patch')
+          return deny('A freeze is active. Use edit or write with an absolute path for each change.');
+      }
       const target = shell ? params.command : params.path ?? params.file_path;
       if (typeof target !== 'string' || !target.trim()) return deny('Missing command or path');
       if (!shell && (!isAbsolute(target) || (params.path && params.file_path && params.path !== params.file_path)))

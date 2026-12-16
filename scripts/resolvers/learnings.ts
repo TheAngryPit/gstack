@@ -117,7 +117,7 @@ smarter on their codebase over time.`;
 export function generateLearningsLog(ctx: TemplateContext): string {
   if (ctx.operationalLearnings === false) return '';
   const binDir = ctx.paths.binDir; // env-var hosts already resolve to $GSTACK_BIN via types.ts
-  const crossModelProvenance = ctx.host === 'codex'
+  const crossModelProvenance = ctx.host === 'codex' || ctx.host === 'openclaw'
     ? 'independently confirmed by distinct actual models; same-model reviewers do not qualify'
     : 'both Claude and Codex agree';
 

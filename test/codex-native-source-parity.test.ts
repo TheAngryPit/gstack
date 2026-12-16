@@ -54,6 +54,10 @@ describe('original source to native obligations', () => {
     for (const path of paths) {
       const text = read(path);
       for (const host of ['claude', 'factory', 'kiro', 'opencode', 'slate', 'cursor', 'copilot', 'openclaw', 'hermes', 'gbrain']) {
+        if (host === 'openclaw' && /^ship\/sections\/(documentation|plan-completion|test-coverage|greptile)\.md\.tmpl$/.test(path)) {
+          expect(adaptNativeTemplate(text, ctx('ship', host), path)).toContain('sessions_yield');
+          continue;
+        }
         if (host === 'openclaw' && /^(autoplan|spec|plan-[^/]+|careful|freeze|unfreeze|guard|setup-gbrain)\//.test(path)) continue;
         expect(adaptNativeTemplate(text, ctx(path.split('/')[0], host), path)).toBe(text);
       }

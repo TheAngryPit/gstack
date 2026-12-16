@@ -50,11 +50,11 @@ Use the same GSTACK_STATE_ROOT for freeze lease commands. Check
 `openclaw plugins inspect gstack-guard --runtime --json` for before_tool_call.
 Test an allowed and denied edit with disposable files in the intended
 session before relying on it. The command check is active for scoped agents
-while enabled. File checks require absolute paths and respect the shared
-freeze lease. Unfreeze releases the owned lease only.
+while enabled. During a freeze, edit and write require absolute paths. The plugin blocks
+apply_patch until release because a patch can span multiple paths. Unfreeze releases the owned lease only.
 
 Coverage ends at exec command screening and direct edit/write paths.
-Shell writes, apply_patch, other tools and remote workers are outside the
+Shell writes, other tools and remote workers are outside the
 file check. Use host permissions for actual confinement. To roll back, release
 the owned lease and revert only the plugin configuration you added.
 

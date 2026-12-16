@@ -11,10 +11,13 @@ const openclaw = defineHost({
   ],
   toolRewrites: {
     ...EXEC_STYLE_TOOL_REWRITES,
-    'call AskUserQuestion': 'ask in chat',
-    'call ExitPlanMode': 'request plan approval',
-    AskUserQuestion: 'chat question',
-    ExitPlanMode: 'plan approval',
+    'call AskUserQuestion': 'ask via the available question channel',
+    'Call ExitPlanMode': 'Complete the host plan handoff',
+    'call ExitPlanMode': 'complete the host plan handoff',
+    'calling ExitPlanMode': 'completing the host plan handoff',
+    'EXIT PLAN MODE GATE': 'PLAN COMPLETION CHECK',
+    AskUserQuestion: 'user question',
+    ExitPlanMode: 'host plan handoff',
   },
 
   suppressedResolvers: [],
