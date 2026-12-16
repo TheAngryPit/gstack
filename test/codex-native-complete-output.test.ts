@@ -45,7 +45,10 @@ describe('complete native Codex output', () => {
     const files = corpus(skills).filter(file => !file.path.startsWith('gstack-claude-code/'));
     expect(files.some(file => file.path === 'gstack-office-hours/sections/design-and-handoff.md')).toBe(true);
     expect(files.some(file => file.path === 'gstack-ship/sections/pr-body.md')).toBe(true);
-    const legacy = /subagent_type:\s*["']general-purpose|run_in_background:\s*false|\bclaude\s+-p\b/;
+    expect(readComplete('ship')).toContain('request_user_input_async');
+    expect(readComplete('ship')).toContain('${CODEX_HOME:-$HOME/.codex}/plans');
+    expect(readComplete('ship')).not.toContain('$HOME/.claude/plans');
+    const legacy = /ExitPlanMode|subagent_type:\s*["']general-purpose|run_in_background:\s*false|\bclaude\s+-p\b/;
     const violations = files.flatMap(file => file.text.split('\n').flatMap((line, index) => legacy.test(line) ? [`${file.path}:${index + 1}: ${line}`] : []));
     expect(violations).toEqual([]);
     expect(read('claude-code')).toContain('claude -p');

@@ -79,6 +79,11 @@ const codex = defineHost({
   // Agent call, and {{FOREGROUND_DISPATCH_NOTE}}, become Codex's spawn_agent and
   // wait_agent; resolver sites render CODEX_SUBAGENT_DISPATCH themselves. test/host-config.test.ts fails on any left over.
   toolRewrites: {
+    'EXIT PLAN MODE GATE': 'PLAN COMPLETION CHECK',
+    'call ExitPlanMode': 'complete the native plan handoff',
+    'Call ExitPlanMode': 'Complete the native plan handoff',
+    'calling ExitPlanMode': 'completing the native plan handoff',
+    ExitPlanMode: 'native plan handoff',
     '**Foreground required:** pass `run_in_background: false` when available on the Agent call — subagents run in the background by default since Claude Code v2.1.198, so omitting an available flag gives a background run. A launch receipt means it went background: await its completion notice. Dispatch through the Agent tool only:': `**Wait for the result:** start the subagent with ${CODEX_SUBAGENT_DISPATCH}. Dispatch through \`spawn_agent\` only:`,
     'use the Agent tool with `run_in_background: false`.\nOmitting the flag runs the subagent in the background. The explicit flag waits\nfor a result while keeping a fresh context.': `start each subagent with ${CODEX_SUBAGENT_DISPATCH}.`,
     'Agent with `subagent_type: "general-purpose"` and\n`run_in_background: false`': "Codex's `spawn_agent`, then `wait_agent`",

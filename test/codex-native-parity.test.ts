@@ -28,6 +28,9 @@ describe('Codex native capability parity', () => {
   test('native questions respect schema and authority without fabricated hooks', () => {
     const output = generateAskUserFormat(ctx);
     expect(output).toContain('request_user_input');
+    expect(output).toContain('request_user_input_async');
+    expect(output).toContain('dispatch receipt is not an answer');
+    expect(output).toContain('Only the host changes mode');
     expect(output).toContain('two or three');
     expect(output).toContain('Never use it for permission');
     expect(output).toContain('No answer');
