@@ -214,7 +214,7 @@ fi
 GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "\${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
 _PLAN_SLUG=$(~/.claude/skills/gstack/bin/gstack-slug 2>/dev/null | sed -n 's/^SLUG=//p') || true
 _PLAN_SLUG="\${_PLAN_SLUG:-$(basename "$PWD" | tr -cd 'a-zA-Z0-9._-')}"
-for PLAN_DIR in "$GSTACK_STATE_ROOT/projects/$_PLAN_SLUG" ${host === 'openclaw' ? '' : '"$HOME/.claude/plans" "$HOME/.codex/plans" '}".gstack/plans"; do
+for PLAN_DIR in "$GSTACK_STATE_ROOT/projects/$_PLAN_SLUG" ${host === 'openclaw' ? '' : host === 'codex' ? '"\${CODEX_HOME:-$HOME/.codex}/plans" ' : '"$HOME/.claude/plans" "$HOME/.codex/plans" '}".gstack/plans"; do
   [ -d "$PLAN_DIR" ] && [ -n "$BRANCH" ] || continue
   grep -l -F -e "$BRANCH" "$PLAN_DIR"/*.md 2>/dev/null | sed 's|^|PLAN_CANDIDATE: |'
 done

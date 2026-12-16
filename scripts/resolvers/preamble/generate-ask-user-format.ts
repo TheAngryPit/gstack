@@ -192,7 +192,7 @@ Read \`${ctx.paths.skillRoot}/docs/askuserquestion-split.md\` on overflow for th
 
   return `## Native Codex decisions
 
-References to AskUserQuestion mean the advertised native user-input capability, not a Claude tool or hook. With \`request_user_input\`, follow its live schema: prefer one question, at most three, stable IDs, short headers, and two or three mutually exclusive options. Keep full titles and the decision brief outside short fields; put the recommendation first with the supported label suffix.
+References to AskUserQuestion mean the advertised native user-input capability, not a Claude tool or hook. Prefer request_user_input_async when available for unresolved optional decisions. Use its advertised schema. Continue independent work. The dispatch receipt is not an answer. Match the actual user reply to the pending question before relying on it. Do not send the same question twice. Preserve prior approval for unchanged scope. In plan mode present the completed plan through the host's native handoff and stop before implementation. Only the host changes mode. With callable \`request_user_input\`, follow its live schema: prefer one question, at most three, stable IDs, short headers, and two or three mutually exclusive options. Keep full titles and the decision brief outside short fields; put the recommendation first with the supported label suffix.
 
 ${ctx.skillName === 'plan-eng-review' ? 'For its initial Scope gate, follow the skill’s selector algorithm; this format applies only after target selection. Preserve all scope choices through the native two-stage flow.' : ''}
 

@@ -53,8 +53,7 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
     '```',
     ctx.host === 'openclaw' ? chatDecision : ctx.host === 'codex'
       ? `## Native Codex decisions
-In plan mode follow the actual developer-controlled plan contract; prose does not change collaboration mode.
-Use the advertised native optional-input schema (\`request_user_input\` when available). For permissions use a plain-text question and honor native approvals. Read ${refPath} for the full decision format before asking.`
+In plan mode follow the actual developer-controlled plan contract; prose does not change collaboration mode. Choices use request_user_input_async or request_user_input. A receipt is not an answer. Permissions need a plain-text question. Honor approvals. See ${refPath}.`
       : `- Ask one decision per \`AskUserQuestion\`: body:ELI10:,Recommendation: X because <why>,"Pros / cons:" (✅/❌),Net:,"options differ in kind" if kind-based;option label:(recommended);headless=BLOCKED;CONDUCTOR_SESSION: true=prose+STOP;QUESTION_TUNING: true=\`gstack-question-preference\`,\`<gstack-qid:id>\`;Full:${refPath}`,
   ].join('\n');
 
