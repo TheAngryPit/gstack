@@ -45,7 +45,7 @@ describe('original source to native obligations', () => {
     expect(generateSpecReviewLoop(ctx('plan-ceo-review', 'claude'))).toContain('failed mkdir or append stops the review');
   });
 
-  test('all pinned upstream inputs remain present and every other-host adapter is identity', () => {
+  test('all pinned upstream inputs remain present and unadapted hosts and skills preserve their source', () => {
     expect(ORIGINAL).toMatch(/^[0-9a-f]{40}$/);
     git('merge-base', '--is-ancestor', ORIGINAL, 'HEAD');
     expect(git('show', `${ORIGINAL}:VERSION`).trim()).toBe(JSON.parse(read('codex-parity.json')).upstream_version);
@@ -54,6 +54,11 @@ describe('original source to native obligations', () => {
     for (const path of paths) {
       const text = read(path);
       for (const host of ['claude', 'factory', 'kiro', 'opencode', 'slate', 'cursor', 'copilot', 'openclaw', 'hermes', 'gbrain']) {
+        if (host === 'openclaw' && /^ship\/sections\/(documentation|plan-completion|test-coverage|greptile)\.md\.tmpl$/.test(path)) {
+          expect(adaptNativeTemplate(text, ctx('ship', host), path)).toContain('sessions_yield');
+          continue;
+        }
+        if (host === 'openclaw' && /^(autoplan|spec|plan-[^/]+|careful|freeze|unfreeze|guard|setup-gbrain)\//.test(path)) continue;
         expect(adaptNativeTemplate(text, ctx(path.split('/')[0], host), path)).toBe(text);
       }
     }

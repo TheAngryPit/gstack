@@ -1,3 +1,4 @@
+import { openClawWorker } from './openclaw-native';
 /**
  * Spec review loops, benefits-from, and the anti-shortcut clause.
  *
@@ -59,7 +60,7 @@ rounds 2 and 3 are delta re-reviews of the exact design diff since the last roun
 so prepare every round in the same review directory and do not edit the design
 between prepare and its review.
 
-${host === 'codex' ? `Start a fresh task through ${CODEX_SUBAGENT_DISPATCH}. Preserve the complete findings schema and all five review dimensions. Require the complete verdict JSON and sealed receipt. Retain the actual handle and await terminal completion before fixing findings or starting another round. Give it the returned \`dispatch\`
+${host === 'openclaw' ? `${openClawWorker} Use the returned dispatch string unchanged. Require the complete verdict JSON and sealed receipt before proceeding.` : host === 'codex' ? `Start a fresh task through ${CODEX_SUBAGENT_DISPATCH}. Preserve the complete findings schema and all five review dimensions. Require the complete verdict JSON and sealed receipt. Retain the actual handle and await terminal completion before fixing findings or starting another round. Give it the returned \`dispatch\`
 string unchanged as the prompt.` : `Use the Agent tool with ${FOREGROUND_IF_AVAILABLE} and its returned \`dispatch\`
 string unchanged as the prompt. ${BACKGROUND_RECOVERY}`} The reviewer must Read the entire prepared prompt
 file before reviewing the design. Do not recreate the prompt, copy selected fields,
@@ -218,7 +219,7 @@ ${ceo ? 'Use 0D for any new or reopened amendment discovered by the reviewer. Th
 
 **Step 1: Dispatch reviewer subagent**
 
-${_ctx.host === 'codex' ? `Launch one reviewer with both inputs below through ${CODEX_SUBAGENT_DISPATCH}. While waiting, do not advance, edit ${ceo ? 'either input' : 'the document'} or launch another reviewer.${ceo ? '' : '\nThe reviewer has fresh context: only the document, not the conversation.'}` : ceo ? `Read Agent's tool definition. Set \`run_in_background: false\` if that field is available; omit it otherwise. Launch one reviewer with both inputs below.
+${_ctx.host === 'openclaw' ? `${openClawWorker} Launch one reviewer with the inputs below. Keep the inputs unchanged until the review completes.` : _ctx.host === 'codex' ? `Launch one reviewer with both inputs below through ${CODEX_SUBAGENT_DISPATCH}. While waiting, do not advance, edit ${ceo ? 'either input' : 'the document'} or launch another reviewer.${ceo ? '' : '\nThe reviewer has fresh context: only the document, not the conversation.'}` : ceo ? `Read Agent's tool definition. Set \`run_in_background: false\` if that field is available; omit it otherwise. Launch one reviewer with both inputs below.
 
 If the result contains a completed review, consume it. If it returns a pending task, use the host's wait tool. With no wait tool, end this response and resume on its completion notification. While waiting, do not advance, edit either input or launch another reviewer.` : `Use Agent with JSON boolean \`run_in_background: false\`, never string \`"false"\`.
 Subagents default to background since ${CC_BACKGROUND_DEFAULT_SINCE}. Async launch metadata

@@ -23,6 +23,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { Host, TemplateContext } from './resolvers/types';
 import { HOST_PATHS } from './resolvers/types';
+import { openClawStep } from './resolvers/openclaw-native';
 import { RESOLVERS } from './resolvers/index';
 import { applySectionGuards, rewriteCarvedSectionRefs, SKILL_BYTE_CEILING, usesLazySections } from './resolvers/sections';
 import { ModuleError, excludedSkillDirs, selectModules } from './modules';
@@ -690,6 +691,7 @@ function extractHookSafetyProse(tmplContent: string, hostConfig: HostConfig): st
     .map(t => toolDescriptions[t] || `check ${t} operations for safety`)
     .join(', and ');
 
+  if (hostConfig.name === 'openclaw') return '> **Safety Advisory — not enforced on OpenClaw by default.** Verify plugin coverage before relying on any automatic block.';
   return `> **Safety Advisory — not enforced on ${hostConfig.displayName}:** advisory, not blocked. ${hostConfig.displayName} runs no gstack safety hooks, so nothing stops a command automatically. On Claude Code this skill's hooks ${safetyChecks}; here, do those checks yourself: always pause and verify before executing potentially destructive operations. If uncertain about a command's safety, ask the user for confirmation before proceeding.`;
 }
 
@@ -910,6 +912,10 @@ function resolvePlaceholders(
       const resolverName = parts[0];
       const args = parts.slice(1);
       if (suppressed.has(resolverName)) return '';
+      if (ctx.host === 'openclaw') {
+        const step = openClawStep(resolverName);
+        if (step !== undefined) return step;
+      }
       const resolve = RESOLVERS[resolverName];
       if (!resolve) throw new Error(`Unknown placeholder {{${resolverName}}} in ${relTmplPath}`);
       return args.length > 0 ? resolve(ctx, args) : resolve(ctx);

@@ -1,3 +1,4 @@
+import { openClawTemplate } from './openclaw-native';
 /**
  * Section resolvers (v2 plan T9, Claude-first carve).
  *
@@ -126,7 +127,8 @@ export const SECTION: ResolverFn = (ctx: TemplateContext, args?: string[]): stri
   // Non-Claude hosts inline the section template content (monolith preserved).
   // Inner {{RESOLVER}} tokens are expanded by the generator's multi-pass resolve.
   const tmplPath = path.join(ROOT, ctx.skillName, 'sections', `${entry.file}.tmpl`);
-  return fs.readFileSync(tmplPath, 'utf-8').trimEnd();
+  const raw = fs.readFileSync(tmplPath, 'utf-8').trimEnd();
+  return ctx.host === 'openclaw' ? openClawTemplate(raw, ctx, tmplPath) : raw;
 };
 
 const SECTION_GUARD_RE = /\{\{IF_SECTION:([a-z0-9-]+)\}\}([\s\S]*?)\{\{\/IF_SECTION\}\}/g;

@@ -1,4 +1,4 @@
-import { defineHost, CROSS_MODEL_RESOLVERS, GBRAIN_RESOLVERS, EXEC_STYLE_TOOL_REWRITES } from './define-host';
+import { defineHost, EXEC_STYLE_TOOL_REWRITES } from './define-host';
 
 const openclaw = defineHost({
   name: 'openclaw',
@@ -9,10 +9,18 @@ const openclaw = defineHost({
   extraPathRewrites: [
     { from: 'CLAUDE.md', to: 'AGENTS.md' },
   ],
-  toolRewrites: { ...EXEC_STYLE_TOOL_REWRITES },
+  toolRewrites: {
+    ...EXEC_STYLE_TOOL_REWRITES,
+    'call AskUserQuestion': 'ask via the available question channel',
+    'Call ExitPlanMode': 'Complete the host plan handoff',
+    'call ExitPlanMode': 'complete the host plan handoff',
+    'calling ExitPlanMode': 'completing the host plan handoff',
+    'EXIT PLAN MODE GATE': 'PLAN COMPLETION CHECK',
+    AskUserQuestion: 'user question',
+    ExitPlanMode: 'host plan handoff',
+  },
 
-  // Suppress Claude-specific preamble sections that don't apply to OpenClaw
-  suppressedResolvers: [...CROSS_MODEL_RESOLVERS, ...GBRAIN_RESOLVERS],
+  suppressedResolvers: [],
 
   // ./setup --host openclaw (and setup run inside OpenClaw) registers through
   // gstack-harness: the task skills plus one gstack router skill for the rest in

@@ -17,8 +17,8 @@ export function generateDesignReviewLite(ctx: TemplateContext): string {
   const rejectionList = OPENAI_HARD_REJECTIONS.map((item, i) => `${i + 1}. ${item}`).join(' ');
   // Codex uses an advertised fresh native context; other hosts keep their
   // configured outside-review provider and its existing provenance path.
-  const codexBlock = ctx.host === 'codex' ? `
-6. **Native Codex design challenge** (optional, default-on when requested):
+  const codexBlock = ctx.host === 'codex' || ctx.host === 'openclaw' ? `
+6. **Native ${ctx.host === 'codex' ? 'Codex' : 'OpenClaw'} design challenge** (optional, default-on when requested):
 
 ${generateCodexNativeReview(ctx, 'optional lightweight design challenge')}
 Supply the approved diff and relevant frontend source, then run the seven litmus
@@ -595,7 +595,7 @@ ${outsideVoiceProvenance(ctx, 'design-sketch')}
 
 Present ${outsideVoiceFor(ctx).label} output under \`${outsideVoiceFor(ctx).label.toUpperCase()} SAYS (design sketch):\` and subagent output under \`${outsideVoiceFor(ctx).nativeLabel.toUpperCase()} SUBAGENT (design direction):\`.
 Error handling: all non-blocking. On failure, skip and continue.`;
-  if (ctx.host !== 'codex') return output;
+  if (ctx.host !== 'codex' && ctx.host !== 'openclaw') return output;
   return replaceBlock(output, '**Step 6: Outside design voices** (optional)', 'Error handling: all non-blocking.', `**Step 6: Optional native design challenge**
 
 If the operator wants an additional direction, offer it once with the native

@@ -1,6 +1,66 @@
-# gstack x OpenClaw Integration
+# Gstack on OpenClaw
 
-gstack integrates with OpenClaw as a methodology source, not a ported codebase.
+## Native skills
+
+Run `./setup --host openclaw` from the trusted checkout. The default hybrid
+installation exposes the router, review, QA, engineering plan review and
+gstack-ship. Check `openclaw skills list --json` against the registration ledger.
+Use `--skills all` for direct access to every entry. This host is experimental.
+
+Review and ship reuse the specialist selector and findings merge. Independent
+reviews require sessions_spawn and a matching completion event. Check the
+reported coverage before shipping. Multiple contexts can share a model.
+Respect the active host plan mode. For unresolved decisions prefer OpenClaw
+`ask_user` when callable, then an enabled native question tool or plain chat.
+A submitted answer can settle scope. It cannot change mode or grant tool
+permissions. Do not request approval twice for the same scope.
+
+GBrain search and save use an existing,
+explicitly selected MCP binding. The OpenClaw setup check does not provision
+a database, change accounts or enable transcript sync.
+
+## Optional tool checks
+
+Native skills alone cannot enforce a boundary. The separate plugin under
+`hosts/openclaw-guard` calls the same careful and freeze scripts as the
+upstream distribution. Use a trusted POSIX checkout outside the editable
+project. Configure the plugin only in a dedicated test profile first.
+
+```json
+{
+  "plugins": {
+    "allow": ["gstack-guard"],
+    "load": { "paths": ["/trusted/gstack/hosts/openclaw-guard"] },
+    "entries": {
+      "gstack-guard": {
+        "enabled": true,
+        "config": {
+          "root": "/trusted/gstack",
+          "stateRoot": "/absolute/path/to/isolated-state",
+          "agents": ["test"]
+        }
+      }
+    }
+  }
+}
+```
+
+This is an isolated example. Preserve existing plugin lists and entries.
+Use the same GSTACK_STATE_ROOT for freeze lease commands. Check
+`openclaw plugins inspect gstack-guard --runtime --json` for before_tool_call.
+Test an allowed and denied edit with disposable files in the intended
+session before relying on it. The command check is active for scoped agents
+while enabled. During a freeze, edit and write require absolute paths. The plugin blocks
+apply_patch until release because a patch can span multiple paths. Unfreeze releases the owned lease only.
+
+Coverage ends at exec command screening and direct edit/write paths.
+Shell writes, other tools and remote workers are outside the
+file check. Use host permissions for actual confinement. To roll back, release
+the owned lease and revert only the plugin configuration you added.
+
+## Alternative via Claude Code and ACP
+
+In this mode, gstack provides the methodology.
 OpenClaw's ACP runtime spawns Claude Code sessions natively. gstack provides the
 planning discipline and methodology that makes those sessions better.
 
