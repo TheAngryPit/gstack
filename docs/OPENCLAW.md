@@ -10,7 +10,12 @@ Use `--skills all` for direct access to every entry. This host is experimental.
 Review and ship reuse the specialist selector and findings merge. Independent
 reviews require sessions_spawn and a matching completion event. Check the
 reported coverage before shipping. Multiple contexts can share a model.
-Plan approval is conversational. GBrain search and save use an existing,
+Respect the active host plan mode. For unresolved decisions prefer OpenClaw
+`ask_user` when callable, then an enabled native question tool or plain chat.
+A submitted answer can settle scope. It cannot change mode or grant tool
+permissions. Do not request approval twice for the same scope.
+
+GBrain search and save use an existing,
 explicitly selected MCP binding. The OpenClaw setup check does not provision
 a database, change accounts or enable transcript sync.
 

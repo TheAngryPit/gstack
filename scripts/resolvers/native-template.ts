@@ -21,7 +21,7 @@ cancellation is uncertain, pause and report it. Native refusals remain binding.`
 /** Adapt dispatch at the source-template seam; all other hosts keep original bytes. */
 export function adaptNativeTemplate(text: string, ctx: TemplateContext, source: string): string {
   if (ctx.host === 'openclaw') {
-    if (ctx.skillName === 'autoplan') return adaptAutoplan(text, ctx, source.replaceAll('\\', '/')).replaceAll(/\bCodex\b/g, 'OpenClaw');
+    if (ctx.skillName === 'autoplan') text = adaptAutoplan(text, ctx, source.replaceAll('\\', '/')).replaceAll(/\bCodex\b/g, 'OpenClaw');
     return openClawTemplate(text, ctx, source);
   }
   if (ctx.host !== 'codex') return text;

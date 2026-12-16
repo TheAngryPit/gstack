@@ -53,5 +53,12 @@ test('OpenClaw renders native reviews, scoped memory and honest guard instructio
   expect(read('office-hours')).toContain('GBrain MCP connection');
   expect(read('review','sections/preamble.md')).toContain('Ask one decision at a time');
   expect(read('freeze')).toContain('advisory');
-  expect(read('plan-eng-review')).not.toContain('ExitPlanMode');
+  for (const skill of ['plan-eng-review', 'plan-ceo-review', 'autoplan']) {
+    const plan = read(skill);
+    expect(plan).toContain('Prefer callable ask_user');
+    expect(plan).toContain('native approval flow');
+    expect(plan).toContain('Prior approval covers unchanged scope');
+    expect(plan).toContain('timeout or dispatch receipt is not consent');
+    expect(plan).not.toContain('ExitPlanMode');
+  }
 }, 30000);

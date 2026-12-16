@@ -1,6 +1,6 @@
 import type { TemplateContext } from './types';
 
-export const chatDecision = 'Ask one decision at a time in chat. Explain the trade-off and recommendation, then wait. With no human reply, leave the decision pending. A chat answer cannot grant tool permissions or change host mode.';
+export const chatDecision = 'Ask one decision at a time only for unresolved choices. Prefer callable ask_user, otherwise an enabled native question tool or plain chat. Wait for an explicit answer. Never duplicate a question or treat a reply as tool permission.';
 
 export const reviewer = 'Dispatch via sessions_spawn with a fresh context (runtime subagent) only when delegation is authorised and available. Keep the configured agent and model routing. Send only the approved evidence, scope and criteria. Exclude secrets, history and unrelated data. Require read-only review without further delegation. Track the returned run ID and await its matching final report via completion events. Acceptance is not completion. On refusal, missing evidence, timeout or failure mark coverage incomplete. Never substitute a different provider or count self-review as independent.';
 
@@ -46,8 +46,8 @@ export function openClawTemplate(text: string, ctx: TemplateContext, source: str
   if (!source.replaceAll('\\', '/').endsWith('SKILL.md.tmpl')) return text;
   const body = text.indexOf('\n---\n');
   if (body < 0) return text;
-  if (ctx.skillName.startsWith('plan-')) {
-    return text.slice(0, body + 5) + '\nKeep this review read-only apart from authorised planning artifacts. Ask decisions in chat and wait for an explicit answer. Report unresolved items and stop before implementation. This is a workflow instruction, not a sandbox.\n' + text.slice(body + 5);
+  if (ctx.skillName.startsWith('plan-') || ctx.skillName === 'autoplan') {
+    return text.slice(0, body + 5) + '\nKeep this review read-only apart from authorised planning artifacts. ' + chatDecision + ' Honour an active host plan mode and its native approval flow. If approval is required, present the exact plan and scope, offer approve, revise or stop, and wait for the operator. Prior approval covers unchanged scope. A suggestion, timeout or dispatch receipt is not consent. Hidden workers return pending decisions to the parent. Stop before implementation when the host or task requires it. This is a workflow instruction, not a sandbox.\n' + text.slice(body + 5);
   }
   const replace = (value: string) => {
     const description = ctx.skillName === 'setup-gbrain' ? 'Verify an existing OpenClaw GBrain MCP connection and its read scope.'
