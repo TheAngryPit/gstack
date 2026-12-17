@@ -30,3 +30,7 @@ jobs:
         run: bun test test/openclaw-guard.test.ts test/codex-native-parity.test.ts test/codex-native-source-parity.test.ts test/codex-native-complete-output.test.ts test/codex-section-loading.test.ts
       - name: Generate every host without installing
         run: bun run gen:skill-docs --host all --out-dir "$RUNNER_TEMP/gstack-render"
+      - name: Verify the portable OpenClaw plugin
+        run: |
+          bundle="$(bun openclaw/clawhub/build.mjs)"
+          bun openclaw/clawhub/check.mjs "$bundle"

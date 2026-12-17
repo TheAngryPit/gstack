@@ -70,7 +70,11 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   GBRAIN_HOST_INTRO: generateGBrainHostIntro,
   GBRAIN_HOST_TRANSCRIPTS: generateGBrainHostTranscripts,
   SPEC_HOST_DISPATCH: generateSpecHostDispatch,
-  HOST_GENERATED_FOOTER: (ctx) => ctx.host === 'codex' ? '🤖 Generated with [OpenAI Codex](https://openai.com/codex/)' : '🤖 Generated with [Claude Code](https://claude.com/claude-code)',
+  HOST_GENERATED_FOOTER: ({ host }) => {
+    if (host === 'codex') return '🤖 Generated with [OpenAI Codex](https://openai.com/codex/)';
+    if (host === 'openclaw') return 'attribution only as required by the repository and acting account';
+    return '"🤖 Generated with Claude Code"';
+  },
   GBRAIN_TOKEN_STORAGE: (ctx) => ctx.host === 'codex' ? 'Token: referenced by environment-variable name in Codex MCP configuration; never write its value here' : 'Token: stored in ~/.claude.json (do not commit; never written to CLAUDE.md)',
   GBRAIN_TOKEN_NOTE: (ctx) => ctx.host === 'codex' ? 'Never write the bearer value into AGENTS.md, an artifact, or command arguments. Codex MCP references the authorised environment-variable name; verify that the client receives it through its existing secret delivery mechanism.' : 'The bearer token is never written to CLAUDE.md; it lives only in ~/.claude.json with mode 0600.',
   GBRAIN_CONFIG_LOCATION: (ctx) => ctx.host === 'codex' ? '{verified GBRAIN_HOME}/.gbrain/config.json (preserve the existing binding)' : '~/.gbrain/config.json (mode 0600)',
