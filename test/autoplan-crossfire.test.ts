@@ -1431,7 +1431,7 @@ describe('Scenario 6: evidence conflict resolution, What Actually Changed, advis
 
     // ApiRunner honors GSTACK_OFFLINE=1 (while CodexCliRunner preserves local shared gstack-outside-voice tooling)
     expect(createRunner('api').available({ env: { GSTACK_OFFLINE: '1', OPENAI_API_KEY: 'fake-oa' }, model: 'openai/gpt-5.4' })).toEqual({ ok: false, reason: expect.stringMatching(/GSTACK_OFFLINE/i) });
-    expect(selectRunner('api', { env: { GSTACK_OFFLINE: '1', OPENAI_API_KEY: 'fake-oa', PATH: process.env.PATH ?? '' }, model: 'openai/gpt-5.4' }, 'codex-cli').runner).toBeNull();
+    expect(selectRunner('api', { env: { GSTACK_OFFLINE: '1', OPENAI_API_KEY: 'fake-oa', PATH: '/nonexistent-gstack-test-bin' }, model: 'openai/gpt-5.4' }, 'codex-cli').runner).toBeNull();
 
     // 2. Canonical GSTACK_OFFLINE truthiness (yes / on / enabled)
     for (const val of ['yes', 'on', 'enabled', '1', 'true']) {
