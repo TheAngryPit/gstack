@@ -9,6 +9,7 @@
  * effect that depends on it.
  */
 import { spawnSync } from '../../lib/spawn-sync';
+import { isLabSession } from '../../lib/lab-provenance';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -324,9 +325,27 @@ export function noteName(r: AnyRecord): string {
 const NOTES_IDENTITY = { GIT_AUTHOR_NAME: 'gstack-ship-queue', GIT_AUTHOR_EMAIL: 'ship-queue@gstack.local', GIT_COMMITTER_NAME: 'gstack-ship-queue', GIT_COMMITTER_EMAIL: 'ship-queue@gstack.local' };
 const notesEnv = () => ({ ...process.env, ...NOTES_IDENTITY });
 
-function isPartialRemote(repoRoot: string, remote: string): boolean {
-  return Boolean(git(repoRoot, ['config', '--get', `remote.${remote}.partialclonefilter`]).out.trim())
-    || git(repoRoot, ['config', '--bool', '--get', `remote.${remote}.promisor`]).out.trim() === 'true';
+export function isPartialRemote(repoRoot: string, remote: string): boolean {
+  const escaped = remote.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const cfg = git(repoRoot, ['config', '--get-regexp', '-z', `^remote\\.${escaped}\\.(partialclonefilter|promisor)$`]);
+  if (!cfg.ok || !cfg.out) return false;
+  let lastFilter = '';
+  let lastPromisor: string | undefined;
+  for (const rec of cfg.out.split('\0')) {
+    if (!rec) continue;
+    const nl = rec.indexOf('\n');
+    const key = (nl < 0 ? rec : rec.slice(0, nl)).toLowerCase();
+    const hasVal = nl >= 0;
+    const val = hasVal ? rec.slice(nl + 1).trim() : '';
+    if (key.endsWith('.partialclonefilter')) lastFilter = val;
+    else if (key.endsWith('.promisor')) lastPromisor = hasVal ? val : 'true';
+  }
+  if (lastFilter) return true;
+  if (lastPromisor === undefined) return false;
+  if (/^(?:true|yes|on)$/i.test(lastPromisor)) return true;
+  if (/^(?:false|no|off|)$/i.test(lastPromisor)) return false;
+  const num = Number(lastPromisor);
+  return Number.isFinite(num) && num !== 0;
 }
 const partialFetchArgs = (repoRoot: string, remote: string): string[] => (isPartialRemote(repoRoot, remote) ? ['--no-filter'] : []);
 
@@ -387,6 +406,7 @@ function remoteHoldsNotes(repoRoot: string, remote: string): { ok: boolean; deta
  * next write to carry, and says so.
  */
 export function persist(repoRoot: string, records: AnyRecord[], opts: { push?: boolean; remote?: string } = {}): { pushed: boolean; detail: string } {
+  if (isLabSession(process.env)) return { pushed: false, detail: 'LAB_PR_MUTATION_REFUSED: refusing to write or push shared merge-queue train records from an experimental lab session' };
   for (const r of records) writeJsonAtomic(recordPath(r), r);
   if (!records.every(r => addNote(repoRoot, r))) return { pushed: false, detail: 'could not write the notes locally' };
   if (opts.push === false) return { pushed: false, detail: 'notes written locally (not pushed)' };

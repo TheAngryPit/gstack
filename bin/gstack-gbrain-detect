@@ -258,7 +258,7 @@ function classify(entry: GbrainMcpEntry): McpMode | null {
 }
 
 function detectMcpMode(): McpMode | "none" {
-  const claudeOnPath = tryExec("sh", ["-c", "command -v claude"], 1_000) !== null;
+  const claudeOnPath = process.env.GSTACK_SKIP_CLAUDE_PROBE !== "1" && tryExec("sh", ["-c", "command -v claude"], 1_000) !== null;
   if (claudeOnPath) {
     // Tier 1: `claude mcp get gbrain --json`
     const get = tryExec("claude", ["mcp", "get", "gbrain", "--json"], 3_000);
