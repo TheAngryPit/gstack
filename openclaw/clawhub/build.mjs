@@ -1,0 +1,48 @@
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { CREW_SKILLS, RETIRED_SKILLS } from '../../scripts/discover-skills.ts';
+
+const source = import.meta.dir;
+const root = resolve(source, '../..');
+const output = mkdtempSync(join(tmpdir(), 'gstack-clawhub-'));
+const render = join(output, 'render');
+const pkg = join(output, 'gstack-openclaw');
+const skill = join(pkg, 'skills/gstack-openclaw');
+const { version, description } = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'));
+const build = Bun.spawnSync({
+  cmd: [process.execPath, '--no-env-file', '--config=/dev/null', 'scripts/gen-skill-docs.ts', '--host', 'openclaw', '--out-dir', render],
+  cwd: root, timeout: 300000, env: { ...process.env, HOME: output, GSTACK_HOME: join(output, 'state') }
+});
+if (!build.success) throw new Error(build.stderr.toString() || 'OpenClaw generation failed');
+
+const write = (file, value) => writeFileSync(join(pkg, file), JSON.stringify(value, null, 2) + '\n');
+mkdirSync(skill, { recursive: true });
+mkdirSync(join(pkg, '.claude-plugin'));
+for (const file of ['package.json', 'README.md', 'assets']) cpSync(join(source, file), join(pkg, file), { recursive: true });
+copyFileSync(join(root, 'LICENSE'), join(pkg, 'LICENSE'));
+copyFileSync(join(source, 'entry.md'), join(skill, 'SKILL.md'));
+write('.claude-plugin/plugin.json', { name: 'gstack-openclaw', version, description });
+write('openclaw.plugin.json', {
+  id: 'gstack-openclaw', name: 'Gstack for OpenClaw', version, description,
+  skills: ['skills'], categories: ['developer-tools'],
+  configSchema: { type: 'object', additionalProperties: false, properties: {} }
+});
+
+const dirs = join(render, '.openclaw/skills');
+const excluded = new Set([...RETIRED_SKILLS, ...CREW_SKILLS]);
+const routes = new Map();
+for (const dir of readdirSync(dirs).sort()) {
+  if (excluded.has(dir.replace(/^gstack-/, ''))) continue;
+  const from = join(dirs, dir);
+  const md = readFileSync(join(from, 'SKILL.md'), 'utf8');
+  const { name, description } = Bun.YAML.parse(md.split('\n---')[0].slice(4));
+  if (!name || !description || routes.has(name)) throw new Error('Invalid route ' + dir);
+  const path = 'workflows/' + dir;
+  cpSync(from, join(skill, path), { recursive: true });
+  const summary = description.split('Voice triggers')[0].trim().replace(/\s+/g, ' ');
+  const sentence = summary.match(/^.*?[.!?](?= |$)/)?.[0] ?? summary;
+  routes.set(name, '- [' + name + '](' + path + '/SKILL.md) — ' + sentence);
+}
+writeFileSync(join(skill, 'catalog.md'), '# Workflows\n\n' + [...routes.values()].join('\n') + '\n');
+console.log(pkg);

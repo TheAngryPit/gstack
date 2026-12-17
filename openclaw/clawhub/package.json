@@ -1,0 +1,11 @@
+{
+  "name": "@theangrypit/gstack-openclaw",
+  "version": "0.1.0",
+  "description": "Choose a gstack workflow for planning, code review, QA or shipping inside OpenClaw. Includes the native guides. Shell and browser workflows require a trusted local gstack installation.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TheAngryPit/gstack.git",
+    "directory": "openclaw/clawhub"
+  }
+}

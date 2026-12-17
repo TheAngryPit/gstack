@@ -1,5 +1,13 @@
 # Gstack on OpenClaw
 
+## Community plugin
+
+[TheAngryPit’s ClawHub bundle](../openclaw/clawhub/README.md) exposes one
+`gstack-openclaw` skill and a portable catalog of the generated guides.
+Use it for discovery alongside other plugins. If you already use native
+registration, the same workflows are available there. Both routes rely
+on a trusted checkout for gstack shell tools.
+
 ## Native skills
 
 Run `./setup --host openclaw` from the trusted checkout. The default hybrid
@@ -166,7 +174,7 @@ To run /office-hours, /plan-ceo-review or /retro in the OpenClaw agent itself,
 use native registration (see [Installation](#installation)): its `gstack` router
 skill serves the current version of each.
 
-gstack no longer publishes skills on ClawHub. If you installed the April 2026
+Upstream no longer publishes those standalone skills on ClawHub. If you installed the April 2026
 `gstack-openclaw-office-hours`, `gstack-openclaw-ceo-review` or
 `gstack-openclaw-retro` from there, remove them.
 
