@@ -2715,7 +2715,7 @@ describe('Pass 3 cross-channel isolation regressions', () => {
     ].join('\n') + '\n';
     fs.writeFileSync(path.join(fakeGenBin, 'bun'), fakeBunScript, { mode: 0o755 });
     fs.writeFileSync(path.join(perClone, 'package.json'), '{"name":"gstack"}\n', 'utf8');
-    for (const f of ['gstack-patch-names', 'gstack-skill-name.sh', 'gstack-config', 'gstack-state-root.sh', 'gstack-lab-env.sh', 'gstack-claude-root.sh', 'gstack-install-registry.sh', 'gstack-render-claude.sh', 'gstack-lock.sh', 'gstack-relink']) {
+    for (const f of ['gstack-patch-names', 'gstack-skill-name.sh', 'gstack-config', 'gstack-state-root.sh', 'gstack-lab-env.sh', 'gstack-claude-root.sh', 'gstack-install-registry.sh', 'gstack-path-spelling.sh', 'gstack-render-claude.sh', 'gstack-lock.sh', 'gstack-relink']) {
       fs.symlinkSync(path.resolve(__dirname, '..', 'bin', f), path.join(perClone, 'bin', f));
     }
     const detectScript = '#!/usr/bin/env bash\nprintf \'%s\\n\' \'{"gbrain_on_path":false,"gbrain_local_status":"no-cli"}\'\n';

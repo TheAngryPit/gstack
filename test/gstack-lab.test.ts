@@ -759,7 +759,7 @@ describe('Pass 1 security and cross-cutting hardening regressions', () => {
     // 1. Inside gstack-lab run, GSTACK_LAB_PREV_CAPTURED=1 is set and sourcing rollback.env restores original env cleanly
     const insideRun = runLab(
       ['run', 'lab-a', '--isolated-claude-config', '--skip-setup', '--', 'bash', '-c',
-        'set -euo pipefail; . "$GSTACK_LAB_ROLLBACK_FILE"; echo "ACT=${GSTACK_LAB_ACTIVE-UNSET}|ROOT=${GSTACK_CAPY_ROOT-UNSET}|CLAUDE=${CLAUDE_CONFIG_DIR-UNSET}|PATH_HAS_LAB=$(case ":$PATH:" in *"/labs/lab-a/repo/bin:"*) echo YES ;; *) echo NO ;; esac)"'],
+        'set -euo pipefail; . "$GSTACK_LAB_ROLLBACK_FILE"; case ":$PATH:" in *"/labs/lab-a/repo/bin:"*) has=YES ;; *) has=NO ;; esac; echo "ACT=${GSTACK_LAB_ACTIVE-UNSET}|ROOT=${GSTACK_CAPY_ROOT-UNSET}|CLAUDE=${CLAUDE_CONFIG_DIR-UNSET}|PATH_HAS_LAB=$has"'],
       env,
     );
     expect(insideRun.status).toBe(0);
@@ -772,7 +772,7 @@ describe('Pass 1 security and cross-cutting hardening regressions', () => {
       `export PATH="${onA.repo}/bin:$PATH"`,
       'unset GSTACK_LAB_PREV_CAPTURED',
       `. "${onA.rollback_file}"`,
-      'echo "ACT=${GSTACK_LAB_ACTIVE-UNSET}|ROOT=${GSTACK_CAPY_ROOT-UNSET}|CODEX=${CODEX_HOME-UNSET}|CLAUDE=${CLAUDE_CONFIG_DIR-UNSET}|PIN=${GSTACK_PIN_REASON-UNSET}|HAS_LAB=$(case ":$PATH:" in *"/labs/lab-a/repo/bin:"*) echo YES ;; *) echo NO ;; esac)"',
+      'case ":$PATH:" in *"/labs/lab-a/repo/bin:"*) has=YES ;; *) has=NO ;; esac; echo "ACT=${GSTACK_LAB_ACTIVE-UNSET}|ROOT=${GSTACK_CAPY_ROOT-UNSET}|CODEX=${CODEX_HOME-UNSET}|CLAUDE=${CLAUDE_CONFIG_DIR-UNSET}|PIN=${GSTACK_PIN_REASON-UNSET}|HAS_LAB=$has"',
     ].join('\n');
     const fb = spawnSync('bash', ['-c', fallbackScript], { env, encoding: 'utf8', timeout: 15_000 });
     expect(fb.status).toBe(0);
@@ -783,7 +783,7 @@ describe('Pass 1 security and cross-cutting hardening regressions', () => {
       'set -euo pipefail',
       `. "${onA.launch_file}"`,
       `. "${onB.launch_file}"`,
-      'echo "ACT=$GSTACK_LAB_ACTIVE|CLAUDE=${CLAUDE_CONFIG_DIR-UNSET}|HAS_A=$(case ":$PATH:" in *"/labs/lab-a/repo/bin:"*) echo YES ;; *) echo NO ;; esac)|HAS_B=$(case ":$PATH:" in *"/labs/lab-b/repo/bin:"*) echo YES ;; *) echo NO ;; esac)"',
+      'case ":$PATH:" in *"/labs/lab-a/repo/bin:"*) a=YES ;; *) a=NO ;; esac; case ":$PATH:" in *"/labs/lab-b/repo/bin:"*) b=YES ;; *) b=NO ;; esac; echo "ACT=$GSTACK_LAB_ACTIVE|CLAUDE=${CLAUDE_CONFIG_DIR-UNSET}|HAS_A=$a|HAS_B=$b"',
     ].join('\n');
     const sw = spawnSync('bash', ['-c', switchScript], { env, encoding: 'utf8', timeout: 15_000 });
     expect(sw.status).toBe(0);
