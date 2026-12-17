@@ -1,7 +1,7 @@
 {
   "name": "@theangrypit/gstack-openclaw",
-  "version": "0.1.0",
-  "description": "Choose a gstack workflow for planning, code review, QA or shipping inside OpenClaw. Includes the native guides. Shell and browser workflows require a trusted local gstack installation.",
+  "version": "0.1.1",
+  "description": "Ask your OpenClaw agent to review a plan, check a pull request or reproduce a bug. One skill picks the gstack guide. Shell and browser workflows need a trusted local gstack installation.",
   "license": "MIT",
   "repository": {
     "type": "git",
