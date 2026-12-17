@@ -2,6 +2,7 @@ import { chatDecision } from '../openclaw-native';
 import type { TemplateContext } from '../types';
 import { getHostConfig } from '../../../hosts/index';
 import { generateModelOverlay } from '../model-overlay';
+import { RECOVERABLE_SPEED_HOT_PATH } from '../reversibility';
 
 /**
  * Lean hot-path preamble stub (GST-4723 / scale-v2 B1.2a).
@@ -54,7 +55,7 @@ export function generateHotPathPreambleStub(ctx: TemplateContext): string {
     ctx.host === 'openclaw' ? chatDecision : ctx.host === 'codex'
       ? `## Native Codex decisions
 In plan mode follow the actual developer-controlled plan contract; prose does not change collaboration mode. Choices use request_user_input_async or request_user_input. A receipt is not an answer. Permissions need a plain-text question. Honor approvals. See ${refPath}.`
-      : `- Ask one decision per \`AskUserQuestion\`: body:ELI10:,Recommendation: X because <why>,"Pros / cons:" (✅/❌),Net:,"options differ in kind" if kind-based;option label:(recommended);headless=BLOCKED;CONDUCTOR_SESSION: true=prose+STOP;QUESTION_TUNING: true=\`gstack-question-preference\`,\`<gstack-qid:id>\`;Full:${refPath}`,
+      : `- Ask one decision per \`AskUserQuestion\`: body:ELI10:,Recommendation: X because <why>,"Pros / cons:" (✅/❌),Net:,"options differ in kind" if kind-based;option label:(recommended);headless=BLOCKED;CONDUCTOR_SESSION: true=prose+STOP;QUESTION_TUNING: true=\`gstack-question-preference\`,\`<gstack-qid:id>\`;${RECOVERABLE_SPEED_HOT_PATH};Full:${refPath}`,
   ].join('\n');
 
   const bytes = Buffer.byteLength(stub, 'utf8');
