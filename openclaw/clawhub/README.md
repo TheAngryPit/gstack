@@ -3,53 +3,65 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/TheAngryPit/gstack/free-tests.yml?branch=main&style=flat-square&label=ci)](https://github.com/TheAngryPit/gstack/actions/workflows/free-tests.yml)
 [![License](https://img.shields.io/github/license/TheAngryPit/gstack?style=flat-square)](https://github.com/TheAngryPit/gstack/blob/main/LICENSE)
 
-![Gstack for OpenClaw. Plan, review and ship software.](assets/banner.jpg)
+Ask your OpenClaw agent to review a plan, check a pull request or reproduce a bug. One skill picks the right guide from [Garry Tan’s gstack](https://github.com/garrytan/gstack).
 
-Use one OpenClaw skill to pick the right [gstack](https://github.com/garrytan/gstack) workflow for a plan, a pull request or a release. The plugin includes the guides. Workflows that run commands also need a trusted local gstack installation.
+![The gstack factory with a red lobster claw](assets/banner.jpg)
 
-**Garry Tan and the gstack contributors** created the workflows and the underlying tools. TheAngryPit maintains this community adaptation for OpenClaw.
+## Why we maintain this
+
+We want the full gstack workflow in OpenClaw without having to start Claude Code. Take code review. Your OpenClaw agent can ask a second session to check the diff and bring its findings back to the chat where you started.
+
+**Once upstream gstack gives OpenClaw the same capabilities as Claude Code, we’ll stop maintaining this adaptation and point users to the upstream version.**
+
+Found a gap? [Open an issue on our fork](https://github.com/TheAngryPit/gstack/issues) or [send a pull request](https://github.com/TheAngryPit/gstack/pulls). A small example that works in Claude Code and fails in OpenClaw is especially useful.
 
 ## Install
 
-On the machine running your Gateway, install the bundle from ClawHub.
+Run these commands on your OpenClaw Gateway host.
 
 ```sh
 openclaw plugins install clawhub:@theangrypit/gstack-openclaw
 openclaw skills info gstack-openclaw
 ```
 
-Check the publisher and the requested capabilities before accepting. If OpenClaw says the change takes effect on the next Gateway start, wait for that start and check again. Look for an eligible skill named `gstack-openclaw` on your agent.
+Check the publisher and permissions before accepting. Follow any Gateway restart prompt, then check that your agent lists `gstack-openclaw` as eligible.
 
 ## Quick start
 
-In a fresh OpenClaw conversation, try this without giving the agent a repository or credentials.
+Select **gstack-openclaw** in a new chat. Try this first.
 
-> Use gstack-openclaw. I want a bug report on the checkout page without changing anything. Which workflow fits? Don't start it.
+> “The discount disappears when I refresh the cart. I want a bug report without touching the code. Which workflow would you use? Stop after choosing.”
 
-The answer should be **qa-only**. The regular **qa** workflow can edit code. Choosing a guide needs no browser, command execution or second agent.
+Expect **qa-only**. It records steps and evidence. **qa** can also fix the bug.
 
-## Pick the right check
+Choosing a guide works without a checkout, browser or credentials. To run the test, [connect the tools](#connect-the-tools) and give your agent a test URL it can use.
 
-| What you want | Guide | What to expect |
-| --- | --- | --- |
-| Find holes in a design before coding | plan-eng-review | Failure cases and decisions that affect the implementation |
-| Check a branch before landing | review | Findings tied to changes and a record of what was checked |
-| Reproduce a bug without fixing it | qa-only | Steps, observed behavior and evidence |
-| Prepare a pull request | gstack-ship | Checks and an explicit account of actions taken, within the scope you granted |
+## What to ask next
 
-The catalog opens one guide at a time. If Pstack already owns the work, ask for a specific check and bring the findings back to that session. Fuller Stack and Pstack Extras are optional.
+| Ask your agent | Guide |
+| --- | --- |
+| “Before we build coupons, what should happen when two discounts overlap?” | `plan-eng-review` |
+| “Review this diff. Can a refresh still drop the discount?” | `review` |
+| “Reproduce it on staging, fix it locally and rerun the same steps.” | `qa` |
+| “Run the release checks and open a PR. Stop before merge.” | `gstack-ship` |
 
-## Run a workflow
+Already working in Fuller Stack or Pstack Extras? Ask for the missing check in that conversation. Gstack brings the findings back to the same plan. Both plugins are optional.
 
-For shell steps, follow the [gstack setup instructions](https://github.com/TheAngryPit/gstack/blob/main/docs/OPENCLAW.md) on the execution host. Set `GSTACK_ROOT` in the agent’s execution environment to your trusted checkout containing `bin/` and `lib/`. Check that the selected helper exists before running it. An existing native registration can use the same checkout.
+## Connect the tools
 
-Browser tests need a browser and an authorized target. Independent reviews need permission to start and collect separate sessions. When a tool is missing, ask which part of the review ran and which part remains unverified.
+The plugin ships the guides. For commands, follow the [OpenClaw setup guide](https://github.com/TheAngryPit/gstack/blob/main/docs/OPENCLAW.md) on the machine that runs them. Set `GSTACK_ROOT` to a trusted gstack checkout with `bin/` and `lib/` and check that the required helper exists. You can reuse an existing checkout. If your agent also lists `gstack`, select `gstack-openclaw` for this plugin.
 
-## What gets installed
+Browser checks need a browser and an authorized target. Independent reviews need permission to start separate sessions and collect their results. If a tool is missing, ask which checks ran and which are still open.
 
-The bundle adds one entry and its reference files. It does not install a browser, start a background service, register enforcement hooks or grant access to accounts. The bundled design preview includes a JavaScript variant switcher for local prototypes.
+The OpenClaw adapter is experimental. Keep your usual approvals in place. The bundle installs no browser, hooks or background service and grants no account access. Its design preview uses JavaScript to switch between local prototypes.
 
-The OpenClaw host adapter is experimental. Keep your normal tool permissions and review gates. If another agent also provides a skill named `gstack`, use `gstack-openclaw` to select this bundle.
+## Contribute
+
+Tell us which workflow you tried, your OpenClaw and gstack versions, what you expected and what happened. Use a small test project and remove private URLs, tokens and conversation details. Reproductions, tests, documentation fixes and code are all welcome.
+
+## Credits
+
+[Garry Tan and the gstack contributors](https://github.com/garrytan/gstack/graphs/contributors) created the workflows and tools. [TheAngryPit](https://github.com/TheAngryPit/gstack) maintains this community adaptation for OpenClaw.
 
 ## Development
 

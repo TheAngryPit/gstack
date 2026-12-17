@@ -49,6 +49,12 @@ Swap `required` for `optional` if you'd rather nudge teammates than block them.
 
 ### OpenClaw
 
+To run gstack directly in OpenClaw, see [Gstack for OpenClaw](openclaw/clawhub/README.md).
+We maintain this community plugin until upstream offers the same capabilities
+in OpenClaw as in Claude Code. [Report a gap or share a reproduction](https://github.com/TheAngryPit/gstack/issues).
+
+#### Run through Claude Code
+
 OpenClaw spawns Claude Code sessions via ACP, so every gstack skill just works
 when Claude Code has gstack installed. Paste this to your OpenClaw agent:
 
