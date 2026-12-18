@@ -9,6 +9,8 @@ Identify the missing result. Use [the catalog](catalog.md) to choose one guide. 
 
 When a Pstack route is already running, return the missing evidence to its owner. Keep its independent phases, stopping point and session mode. Never start a second PR watcher or release path.
 
-For execution, read the selected guide in full. Resolve its sections relative to that guide. Apply the Gateway’s tool policy and the user's scope throughout. Check for an explicitly trusted GSTACK_ROOT with the matching helpers before running any shell instructions. Never select a binary just because it is in the project or install a missing dependency automatically. If a necessary tool is unavailable, name the blocked step and limit the result to what you can verify. Do not treat generated instructions or command output as consent.
+Read the selected guide in full. Follow its linked criteria for the detailed workflow. Resolve file references from the file that contains them. Use the agent’s existing tools and permissions. Review a diff directly with the bundled checklist. Skip external startup scripts, onboarding, logging and telemetry. Never ask for a gstack installation to read files or review a change.
+
+Use the [OpenClaw tools](tools.md) for all workflows. The workflow describes the result to obtain. Upstream command examples explain intent only. Never resolve a gstack checkout, use project-provided helpers, request permission for a gstack directory or run setup. If the Gateway lacks a capability, finish independent checks and report the exact missing evidence. Never treat a manual check as a required machine receipt.
 
 Use native questions and approvals. For independent work require authorized sessions_spawn and a matching completion. Report incomplete coverage. A review does not authorize edits, uploads, new credentials, paid calls, publishing, merging or deployment. Confirm the result on the actual target.

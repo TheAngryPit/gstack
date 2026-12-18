@@ -28,13 +28,11 @@ Check the publisher and permissions before accepting. Follow any Gateway restart
 
 ## Quick start
 
-Select **gstack-openclaw** in a new chat. Try this first.
+Paste this into a new chat with **gstack-openclaw**.
 
-> “The discount disappears when I refresh the cart. I want a bug report without touching the code. Which workflow would you use? Stop after choosing.”
+> Review this change without editing anything. The cart used to accept a discount when `total >= 100`. Now it checks `total > 100`. What breaks?
 
-Expect **qa-only**. It records steps and evidence. **qa** can also fix the bug.
-
-Choosing a guide works without a checkout, browser or credentials. To run the test, [connect the tools](#connect-the-tools) and give your agent a test URL it can use.
+Expect a concrete example. A customer spending exactly 100 loses the discount. The review should suggest a test at that boundary. The checklist and specialist guides ship with the plugin. You can try this with just the text above.
 
 ## What to ask next
 
@@ -49,15 +47,17 @@ Already working in Fuller Stack or Pstack Extras? Ask for the missing check in t
 
 ## Connect the tools
 
-The plugin ships the guides. For commands, follow the [OpenClaw setup guide](https://github.com/TheAngryPit/gstack/blob/main/docs/OPENCLAW.md) on the machine that runs them. Set `GSTACK_ROOT` to a trusted gstack checkout with `bin/` and `lib/` and check that the required helper exists. You can reuse an existing checkout. If your agent also lists `gstack`, select `gstack-openclaw` for this plugin.
+Install once from ClawHub. All 68 workflows use the tools available to your OpenClaw agent. No separate gstack installation is needed.
+
+The plugin includes a local Node checker for review findings. It compares reported lines with the files you’re reviewing and groups duplicates. Your agent can still review pasted changes when it can’t run commands.
 
 Browser checks need a browser and an authorized target. Independent reviews need permission to start separate sessions and collect their results. If a tool is missing, ask which checks ran and which are still open.
 
-The OpenClaw adapter is experimental. Keep your usual approvals in place. The bundle installs no browser, hooks or background service and grants no account access. Its design preview uses JavaScript to switch between local prototypes.
+The OpenClaw adapter is experimental. Keep your usual approvals in place. The bundle installs no browser, hooks or background service and grants no account access. An upstream command in a reference is an example. If a workflow requires a specific external receipt, your agent must report it as missing until it can verify it.
 
 ## Contribute
 
-Tell us which workflow you tried, your OpenClaw and gstack versions, what you expected and what happened. Use a small test project and remove private URLs, tokens and conversation details. Reproductions, tests, documentation fixes and code are all welcome.
+Tell us which workflow you tried, your OpenClaw and plugin versions, what you expected and what happened. Use a small test project and remove private URLs, tokens and conversation details. Reproductions, tests, documentation fixes and code are all welcome.
 
 ## Credits
 
