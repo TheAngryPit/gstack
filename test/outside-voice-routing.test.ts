@@ -77,25 +77,12 @@ describe('outside-review host and model matrix', () => {
 });
 
 describe('generated automatic review coverage', () => {
-  const skills: Record<string, string> = {
-    'office-hours': '## Codex independent review: optional second opinion',
-    'plan-ceo-review': '## Codex independent review: spec document review',
-    'plan-eng-review': '## Codex independent review: independent plan challenge',
-    'plan-devex-review': '## Codex independent review: independent plan challenge',
-    'plan-design-review': '## Codex independent review: optional independent design critique',
-    'design-review': '## Codex independent review: independent design critique',
-    'design-consultation': '## Codex independent review: optional independent design critique',
-    review: '## Codex independent review: required adversarial review',
-    ship: '## Codex independent review: required adversarial review',
-    'document-release': '## Native Codex Documentation Review (default-on)',
-    autoplan: '## Codex independent review: autoplan phase review',
-    spec: '**Dispatch (when redaction passes):**',
-  };
-  for (const [skill, dispatchMarker] of Object.entries(skills)) {
-    test(`Codex /${skill} uses its native automatic review, including lazy sections`, () => {
+  const skills = ['office-hours', 'plan-ceo-review', 'plan-eng-review', 'plan-devex-review', 'plan-design-review', 'design-consultation', 'review', 'document-release', 'spec'];
+  for (const skill of skills) {
+    test(`Codex /${skill} uses native review, including lazy sections`, () => {
       const host = ALL_HOST_CONFIGS.find(h => h.name === 'codex')!;
       const text = readUnion(skillDir(host, skill));
-      expect(text).toContain(dispatchMarker);
+      expect(text).toContain('fork_turns: "none"');
       expect(text).toContain('review_not_run');
       expect(text).not.toContain('gstack-claude-code');
       // Explicit cross-provider routing remains separately available; these
@@ -104,21 +91,14 @@ describe('generated automatic review coverage', () => {
     });
   }
 
-  test('Codex review and ship retain native Review Army specialist dispatch', () => {
+  test('Codex dispatches the cross-cutting review and ships only the tested revision', () => {
     const host = ALL_HOST_CONFIGS.find(h => h.name === 'codex')!;
-    for (const skill of ['review', 'ship']) {
-      const text = readUnion(skillDir(host, skill));
-      const normalized = text.replace(/\s+/g, ' ');
-      expect(text).toContain('Codex independent review: specialist review army');
-      expect(text).toContain('review_not_run');
-      expect(normalized).toContain('A timeout alone does not prove termination.');
-      expect(normalized).toContain('follow the parent\'s Fix-First stop path without edits');
-      expect(normalized).toContain('Keep completion pending while selected coverage remains unresolved.');
-      expect(normalized).toContain('evidence_paths, helper_target');
-      expect(normalized).toContain('never label a demonstrated defect advisory merely because sharing a helper could fix it');
-      expect(text).not.toContain('gstack-claude-code');
-      expect(shellLines(text).filter(line => /\bcodex\s+(?:exec|review)\b|\bgstack-claude-code\s+--/.test(line))).toEqual([]);
-    }
+    const review = readUnion(skillDir(host, 'review'));
+    for (const token of ['cross-cutting.md', 'spawn_agent', 'wait_agent', 'incomplete, never clean', 'review_not_run']) expect(review).toContain(token);
+    const ship = readUnion(skillDir(host, 'ship'));
+    expect(ship).toContain('--sha <tested-sha>');
+    expect(ship).toContain('--match-head-commit <sha>');
+    expect(shellLines(review + '\n' + ship).filter(line => /\bcodex\s+(?:exec|review)\b|\bgstack-claude-code\s+--/.test(line))).toEqual([]);
   });
 });
 
@@ -141,13 +121,13 @@ function templateFiles(dir: string): string[] {
 }
 
 test('automatic workflow templates delegate reviewer commands to shared resolvers', () => {
-  const skills = ['office-hours', 'plan-ceo-review', 'plan-eng-review', 'plan-devex-review', 'plan-design-review', 'design-review', 'design-consultation', 'design-shotgun', 'review', 'ship', 'document-release', 'autoplan', 'spec'];
+  const skills = ['office-hours', 'plan-ceo-review', 'plan-eng-review', 'plan-devex-review', 'plan-design-review', 'design-consultation', 'design-shotgun', 'review', 'ship', 'document-release', 'autoplan', 'spec'];
   const violations: string[] = [];
   for (const skill of skills) {
     for (const file of templateFiles(join(ROOT, skill))) {
       for (const line of shellLines(readFileSync(file, 'utf8'))) {
         // /spec's --execute worker implements the filed spec (archive + coordinator contract on stdin); it is not a reviewer.
-        if (file === join(ROOT, 'spec', 'sections', 'gate-and-file.md.tmpl') && line.trim() === '{ cat "$ARCHIVE_PATH"; printf \'\\n\\n%s\\n\' "$CONTRACT"; } | (cd "$SPAWN_PATH" && GSTACK_SESSION_KIND=spawned claude -p 2>&1) &') continue;
+        if (file === join(ROOT, 'spec', 'sections', 'gate-and-file.md.tmpl') && line.trim() === '{ cat "$ARCHIVE_PATH"; printf \'\\n\\n%s\\n\' "$CONTRACT" "${ISSUE_NUMBER:+A pull request that does all of this spec says: Closes #$ISSUE_NUMBER}"; } | (cd "$SPAWN_PATH" && GSTACK_SESSION_KIND=spawned claude -p 2>&1{{SPEC_WORKER:claude}}) &') continue;
         if (/\bcodex\s+(?:exec|review)\b|\bclaude\s+(?:-p|--print)\b|\bgstack-claude-code\s+--/.test(line)) {
           violations.push(`${file.slice(ROOT.length + 1)}: ${line.trim()}`);
         }
@@ -163,18 +143,10 @@ for (const host of ['claude', 'codex'] as const) {
     try {
       const dir = installOutsideReviewFixture(output, host, repo, ROOT);
       const text = readFileSync(join(dir, 'SKILL.md'), 'utf8');
-      expect(text).toContain('Step 0: Detect platform and base branch');
-      expect(text).toContain('Step 3: Get the diff');
-      expect(text).toContain(host === 'codex'
-        ? 'Step 5.7: Adversarial review (always-on)'
-        : 'Step 4.8: Adversarial review (always-on)');
-      if (host === 'codex') {
-        expect(text).toContain('Codex independent review: required adversarial review');
-        expect(text).not.toContain('gstack-claude-code');
-        expect(shellLines(text).filter(line => /\bcodex\s+(?:exec|review)\b|\bgstack-claude-code\s+--/.test(line))).toEqual([]);
-      } else {
-        expect(text).toContain('codex exec');
-      }
+      expect(text).toContain('Step 1: Find the diff');
+      expect(text).toContain('Step 3: Review it');
+      expect(text).toContain(host === 'codex' ? 'Step 4.8: Independent edge-case review' : 'Step 4.8: Outside voice');
+      expect(text).toContain(host === 'codex' ? 'fork_turns: "none"' : 'gstack-outside-voice" run --runner codex-cli');
       expect(text).not.toContain('## Preamble (run first)');
       expect(text.match(/^name:/gm)).toHaveLength(1);
     } finally { rmSync(repo, { recursive: true, force: true }); }

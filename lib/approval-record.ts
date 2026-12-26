@@ -7,7 +7,7 @@
  * thread pastes it into its report.
  *
  * The record is display and audit only. It is not an approval citation
- * (lib/approval-citations.ts stays the one enforced mechanism): every cell is
+ * (lib/approval-citations.ts reads those): every cell is
  * escaped so the rendered table cannot be parsed as an `Approved by ...`
  * citation, a mention, an image or hidden HTML.
  *
@@ -50,7 +50,7 @@ export interface ApprovalRow {
   scope: string; pending: string; outcome: Outcome; source: string; branch: string; recorded_at: string;
   /** Set by import when the gate was answered in an agent's own words (--words-by); lib/plan-record.ts refuses such a row as a plan approval. */
   words_by?: string;
-  /** Set by gstack-approvals gate only: lib/gate-dispositions.ts's checksum over the row's canonical fields (catches an edit; not authentication). */
+  /** On rows an older `gstack-approvals gate` wrote: a checksum over the row's fields. */
   digest?: string;
   tool_channel?: ToolChannel;
   lab_name?: string;
@@ -250,6 +250,15 @@ const GRANT_STOP_SCOPE = /^review_round_grant [0-9a-f]{40} pr=[1-9]\d* kind=fix-
 const GRANT_STOP_ROW = /^\| .* \| (review_round_grant [0-9a-f]{40} pr=[1-9]\d* kind=fix-check stop=)([\w.:-]{1,120}) findings=[^\s|]+ \| (?:[^|\\]|\\.)* \|$/d;
 
 /**
+ * A relayed approval's channel provenance token in `--source` (`<channel>:<chat id>:<message id>`, e.g.
+ * `telegram:1234567890:42` or a negative Telegram supergroup id `telegram:-1001234567890:42`). Only explicitly
+ * allowlisted non-phone numeric-ID channels qualify, so phone-addressed channels (SMS, WhatsApp, iMessage, Signal,
+ * etc.) remain scanned as usual. Bare 10+ digit chat/message ids skip `pii.phone.e164`, and Telegram `-100...`
+ * supergroup chat ids also skip `pii.cc` when their 13+ digits pass Luhn (#5523).
+ */
+const RELAYED_CHANNEL_SOURCE = /^(telegram|slack|discord|matrix|mattermost|zulip|teams|irc|feishu|lark|wecom|dingtalk|capy|linear|github):(-?\d{1,20}):(\d{1,20})$/;
+
+/**
  * Validate and secret-scan one row; the error names the field and rule, never the text. `runId` (import only) is a
  * minted autoplan run id and the offset where the importer placed it in each field: pii.phone.e164 and pii.cc read its
  * stamp, alone or with the thread-code digits of the directory name before it, as a phone or card number (GST-2047), so
@@ -275,7 +284,13 @@ export function buildRow(input: NewRow, branch: string, now = new Date(), runId?
     const stop = k === 'scope' ? GRANT_STOP_SCOPE.exec(v) : null;
     const stopAt = stop ? v.indexOf(' stop=') + ' stop='.length : -1;
     const inStopRun = (f: Finding) => !!stop && f.id === 'pii.phone.e164' && f.line === 1 && f.col - 1 >= stopAt && f.col - 1 < stopAt + stop[1]!.length;
-    const hits = s.findings.filter(f => (f.severity === 'HIGH' || f.severity === 'MEDIUM') && !inRunId(f) && !inStopRun(f));
+    const relayed = k === 'source' ? RELAYED_CHANNEL_SOURCE.exec(v) : null;
+    const relayedIdsAt = relayed ? relayed[1]!.length + 1 : -1;
+    const inRelayedSource = (f: Finding) => relayedIdsAt >= 0 && f.line === 1 && (
+      (f.id === 'pii.phone.e164' && f.col - 1 >= relayedIdsAt) ||
+      (f.id === 'pii.cc' && relayed![1] === 'telegram' && relayed![2]!.startsWith('-100') && f.col - 1 === relayedIdsAt + 1)
+    );
+    const hits = s.findings.filter(f => (f.severity === 'HIGH' || f.severity === 'MEDIUM') && !inRunId(f) && !inStopRun(f) && !inRelayedSource(f));
     if (s.oversize || hits.length) return { code: 'APPROVAL_RECORD_SECRET', message: `field ${k}: ${s.oversize ? 'oversize input' : [...new Set(hits.map(f => f.id))].join(', ')}` };
   }
   const prov = stampToolProvenance(env);
@@ -379,7 +394,7 @@ export function cell(text: string, cap = 400): string {
     .replace(/(approved)(\s+)(by)/gi, '$1&#32;$3');
 }
 
-/** The rendered table's header row and the footer's closing words; lib/ship-receipt-prose.ts recognizes the block by them. */
+/** The rendered table's header row and the footer's closing words. */
 export const APPROVALS_TABLE_HEADER = '| Date | Asked | Exact words | Outcome | Covers | Still pending |';
 export const APPROVALS_FOOTER_END = '(display only; not an approval citation).';
 
@@ -522,6 +537,7 @@ export function importAutoplan(runDir: string, branch: string, by?: string, env:
   const plan = reviewedPlan(runDir, run);
   const planTitle = firstTitle(plan.text) ?? 'the plan';
   const planSha = plan.sha;
+  const planName = !run.direct ? `the reviewed plan (sha256 ${planSha})` : `the plan (sha256 ${planSha}; ${run.phases?.plan?.outside?.status === 'completed' ? `${run.phases.plan.outside.model} read it once before approval` : run.phases?.harm?.native?.status === 'completed' ? 'one model read it for a named harm only' : 'no other model read it'})`;
   const runId = autoplanRunId(runDir, run, rows);
   const own = (run.run ?? run.id) || !rows.some(r => r.run === runId) ? rows : rows.filter(r => r.run === runId);
   const answered = own.filter(r => r.status && r.status !== 'pending' && r.answered_at && !r.carried_from);
@@ -548,7 +564,7 @@ export function importAutoplan(runDir: string, branch: string, by?: string, env:
       : answerer === 'human' ? (by ? `${by}, typed at the gate` : 'the owner, typed at the gate') : `${by ?? 'the owner'}, relayed by ${answerer}`;
     const unseen = items.filter(r => r.carried_under).map(r => stripRef(r.title ?? ''));
     const checked = [...new Set(items.map(r => r.carry_check).filter((c): c is string => !!c))];
-    const scope = [`the reviewed plan (sha256 ${planSha}), ${changed.length ? `${changed.length} recommendation(s) changed: ${changed.map(r => stripRef(r.title ?? '')).join('; ')}` : 'every recommendation taken'}`,
+    const scope = [`${planName}, ${changed.length ? `${changed.length} recommendation(s) changed: ${changed.map(r => stripRef(r.title ?? '')).join('; ')}` : 'every recommendation taken'}`,
       unseen.length ? `taken under "do it", not seen by the owner: ${unseen.join('; ')}` : '', checked.length ? `post-cap delta checked by ${checked.join(', ')}` : ''].filter(Boolean).join('; ');
     const askHead = `Approve the plan "${planTitle}" (autoplan run `;
     const built = buildRow({

@@ -14,8 +14,11 @@ if [ "${1:-}" != "--recover-interrupted" ]; then
         echo "UPDATE_DEFERRED untrusted_origin; source and registered runtimes were retained"
         exit 0
       fi
-      [ -x "$GSTACK_DIR/bin/gstack-session-update-legacy" ] \
-        && exec bash "$GSTACK_DIR/bin/gstack-session-update-legacy" "$@"
+      case "$_origin" in
+        https://github.com/garrytan/gstack|https://github.com/garrytan/gstack.git|git@github.com:garrytan/gstack|git@github.com:garrytan/gstack.git|ssh://git@github.com/garrytan/gstack|ssh://git@github.com/garrytan/gstack.git)
+          [ -x "$GSTACK_DIR/bin/gstack-session-update-legacy" ] \
+            && exec bash "$GSTACK_DIR/bin/gstack-session-update-legacy" "$@" ;;
+      esac
       exit 0
       ;;
   esac
@@ -56,22 +59,96 @@ HOOK_CHECK="$SCRIPT_DIR/gstack-hook-check"
 MANUAL_SHA=""
 UPDATE_SUCCEEDED=0
 
-# Hold a candidate before activation if any Claude hook it registers does not
-# parse. Older installed updaters cannot protect their first update; the setup
-# gate validates the incoming updater before registering its hooks.
-hook_incoming_hold() {
-  local rev="$1" dir real_dir out fail
-  dir="$(mktemp -d "${TMPDIR:-/tmp}/gstack-session-hooks-XXXXXX" 2>/dev/null)" || return 1
-  real_dir="$(cd "$dir" 2>/dev/null && pwd -P)"
-  out=""
-  if git -C "$GSTACK_DIR" archive --format=tar "$rev" 2>/dev/null | tar -xf - -C "$dir" 2>/dev/null; then
-    out="$("$HOOK_CHECK" "$dir" 2>/dev/null)"
+. "$SCRIPT_DIR/gstack-path-spelling.sh" 2>/dev/null || { gstack_path_shell() { printf '%s\n' "$1"; }; gstack_path_native() { printf '%s\n' "$1"; }; }
+ff_flatten() {
+  _ff_esc=$(printf '\033')
+  printf '%s' "$1" | tr '\n\r\t' '   ' | sed "s/${_ff_esc}\[[0-9;?]*[ -\/]*[@-~]//g" | tr -d '\000-\037\177' | head -c "${2:-200}"
+}
+# hook_report <checker> <tree> — sets _hr_out to the checker's report on
+# <tree> and returns 0 only when the report is verified and complete: exit 0
+# with no fail line or exit 1 with one, every line `ok|missing <hook>` or
+# `fail <hook> <where>: <why>`, and a line for each hook its own --list names. An empty list counts only from the
+# installed checker (a tree without hooks). A crash, empty output or an
+# unparseable report returns 1 with the reason in _hr_why. (No command
+# substitution around it: the variables must reach the caller.)
+hook_report() {
+  _hr_why="" _hr_rc=0
+  _hr_list=$(bash "$1" --list "$2" 2>/dev/null) || { _hr_why="--list exited $?"; return 1; }
+  if [ -z "$_hr_list" ] && [ "$1" != "$HOOK_CHECK" ]; then _hr_why="empty hook list"; return 1; fi
+  _hr_out=$(bash "$1" "$2" 2>"$_hc_dir.err") || _hr_rc=$?
+  case "$_hr_rc" in
+    0|1) ;;
+    *) _hr_why="exited $_hr_rc$(head -1 "$_hc_dir.err" 2>/dev/null | head -c 160 | sed 's/^/: /')"; rm -f "$_hc_dir.err"; return 1 ;;
+  esac
+  rm -f "$_hc_dir.err"
+  if ! printf '%s\n' "$_hr_out" | HR_LIST="$_hr_list" HR_RC="$_hr_rc" awk '
+    BEGIN { n = split(ENVIRON["HR_LIST"], h, "\n"); for (i = 1; i <= n; i++) if (h[i] != "") want[h[i]] = 1 }
+    $0 == "" { next }
+    /^fail [^ ]+ .+: / { if (!($2 in want)) bad = 1; failed[$2] = 1; any = 1; next }
+    /^(ok|missing) [^ ]+$/ { if (!($2 in want) || passed[$2]++) bad = 1; next }
+    { bad = 1 }
+    END {
+      for (k in want) if ((k in passed) == (k in failed)) bad = 1
+      if (bad || (ENVIRON["HR_RC"] == 1) != (any == 1)) exit 1
+    }'; then
+    _hr_why="unparseable or incomplete report"
+    return 1
   fi
-  rm -rf "$dir"
-  fail="$(printf '%s\n' "$out" | sed -n 's/^fail [^ ]* //p' | head -1)"
-  [ -n "$fail" ] || return 1
-  case "$fail" in "$real_dir"/*) fail="${fail#"$real_dir"/}" ;; "$dir"/*) fail="${fail#"$dir"/}" ;; esac
-  printf 'hook-does-not-parse: %s\n' "$fail" | head -c 300
+}
+# hook_incoming_hold <rev> — parse-check the hooks of <rev> before the live
+# checkout moves. <rev> is extracted without tar and without symlinks: a
+# private index (the real one is never touched) and checkout-index with
+# core.symlinks=false, so a link becomes a plain file holding its target
+# path, which the hook check never reads (test/session-update-hook-hold.test.ts
+# keeps hooked paths and their imports free of symlinks). The incoming revision's own
+# bin/gstack-hook-check decides, so one checker bug in this install cannot hold
+# every later release; when it gives no verified report (crash, empty output,
+# unparseable), the installed checker decides. Prints the held reason and
+# returns 0 when a hook does not parse or neither checker gave a verified
+# report; otherwise prints nothing and returns 1. A pass from the incoming
+# checker that the installed one disputes is logged.
+hook_incoming_hold() {
+  _hc_dir=$(mktemp -d "${TMPDIR:-/tmp}/gstack-session-hooks-XXXXXX" 2>/dev/null) \
+    || { echo "hook-check-unavailable: cannot create a temp directory under ${TMPDIR:-/tmp}"; return 0; }
+  _hc_out="" _hc_why=""
+  if ! ( export GIT_INDEX_FILE="$_hc_dir.index"
+         git -C "$GSTACK_DIR" read-tree "$1" && git -C "$GSTACK_DIR" -c core.symlinks=false checkout-index -a --prefix="$_hc_dir/" ) 2>"$_hc_dir.err"; then
+    _hc_why="cannot extract the incoming revision: $(ff_flatten "$(head -c 200 "$_hc_dir.err" 2>/dev/null)" 200)"
+  elif [ -f "$_hc_dir/bin/gstack-hook-check" ] && hook_report "$_hc_dir/bin/gstack-hook-check" "$_hc_dir"; then
+    _hc_out=$_hr_out
+    if ! printf '%s\n' "$_hc_out" | grep -q '^fail '; then
+      if hook_report "$HOOK_CHECK" "$_hc_dir"; then
+        _hc_inst=$(printf '%s\n' "$_hr_out" | sed -n 's/^fail [^ ]* //p' | head -1)
+      else
+        _hc_inst="no verified report ($_hr_why)"
+      fi
+      [ -z "$_hc_inst" ] || log_entry "HOOK_CHECK_DISAGREE incoming=pass installed=$(hook_hold_path "$_hc_inst" | head -c 200) rev=$1"
+    fi
+  else
+    [ -f "$_hc_dir/bin/gstack-hook-check" ] && log_entry "HOOK_CHECK_FALLBACK incoming checker gave no verified report ($_hr_why); the installed checker decides rev=$1"
+    if hook_report "$HOOK_CHECK" "$_hc_dir"; then
+      _hc_out=$_hr_out
+    else
+      _hc_why="the installed bin/gstack-hook-check gave no verified report either ($_hr_why)"
+    fi
+  fi
+  _hc_fail=$(hook_hold_path "$(printf '%s\n' "$_hc_out" | sed -n 's/^fail [^ ]* //p' | head -1)")
+  rm -rf "$_hc_dir" "$_hc_dir.err" "$_hc_dir.index"
+  if [ -n "$_hc_why" ]; then
+    printf 'hook-check-unavailable: %s\n' "$_hc_why" | head -c 300
+    return 0
+  fi
+  [ -n "$_hc_fail" ] || return 1
+  printf 'hook-does-not-parse: %s\n' "$_hc_fail" | head -c 300
+}
+# hook_hold_path <text> — <text> without the archive directory's prefix, in
+# each spelling a checker reports it (/tmp/x, /c/…/x or C:/…/x).
+hook_hold_path() {
+  _hp=$1
+  for _hp_dir in "$_hc_dir" "$(gstack_path_shell "$_hc_dir")" "$(gstack_path_native "$_hc_dir")"; do
+    _hp=${_hp#"$_hp_dir"/}
+  done
+  printf '%s\n' "$_hp"
 }
 
 install_recovery_runner() {

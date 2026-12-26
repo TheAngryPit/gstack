@@ -1,4 +1,5 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
+import { bunIsolationArgs } from '../lib/bun-isolation';
 /**
  * gstack-gbrain-detect — emit current gbrain/gstack-brain state as JSON.
  *
@@ -69,7 +70,7 @@ if (process.argv.includes('--host')) {
   try {
     const binding=loadCodexBrain();
     const args=process.argv.slice(2).filter((_,i)=>i!==index-2 && i!==index-1);
-    const output=execFileSync(process.execPath,[process.argv[1],...args],{
+    const output=execFileSync(process.execPath,[...bunIsolationArgs(),process.argv[1],...args],{
       env:codexBrainProbeEnv(binding),
       cwd:binding.home,
       encoding:'utf8',stdio:['ignore','pipe','ignore'],timeout:30_000,

@@ -129,7 +129,7 @@ for SESSION_FILE in "${SESSION_FILES[@]}"; do
     continue
   fi
 
-  COUNT_LINE=$(SESSION_FILE_PATH="$SESSION_FILE" QLOG_BIN="$QLOG_BIN" QLOG_TIMEOUT_MS="$QLOG_TIMEOUT_MS" MAX_SESSION_BYTES="$MAX_SESSION_BYTES" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+  COUNT_LINE=$(SESSION_FILE_PATH="$SESSION_FILE" QLOG_BIN="$QLOG_BIN" QLOG_TIMEOUT_MS="$QLOG_TIMEOUT_MS" MAX_SESSION_BYTES="$MAX_SESSION_BYTES" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
     const fs = require("fs");
     const path = require("path");
     const { spawnSync } = require("child_process");

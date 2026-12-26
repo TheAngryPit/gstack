@@ -242,7 +242,7 @@ describe('gstack-relink (#578)', () => {
   // shadows the real skill (readdir-order roulette). Symlinked source dirs
   // must be skipped; setup owns the rewritten-copy alias.
   test('symlinked skill dirs are skipped, so no duplicate frontmatter names (#2201)', () => {
-    setupMockInstall(['open-gstack-browser', 'qa']);
+    setupMockInstall(['open-gstack-browser', 'browse']);
     fs.symlinkSync(
       path.join(installDir, 'open-gstack-browser'),
       path.join(installDir, 'connect-chrome'),
@@ -590,9 +590,9 @@ describe('upgrade migrations', () => {
   });
 
   test('v0.15.2.0 migration fixes stale directory symlinks', () => {
-    setupMockInstall(['qa', 'ship', 'review']);
+    setupMockInstall(['autoplan', 'ship', 'review']);
     // Simulate old state: directory symlinks (pre-v0.15.2.0 pattern)
-    fs.symlinkSync(path.join(installDir, 'qa'), path.join(skillsDir, 'qa'));
+    fs.symlinkSync(path.join(installDir, 'autoplan'), path.join(skillsDir, 'autoplan'));
     fs.symlinkSync(path.join(installDir, 'ship'), path.join(skillsDir, 'ship'));
     fs.symlinkSync(path.join(installDir, 'review'), path.join(skillsDir, 'review'));
     // Set no-prefix mode (suppress auto-relink so symlinks stay intact for the test)
@@ -600,7 +600,7 @@ describe('upgrade migrations', () => {
       GSTACK_SETUP_RUNNING: '1',
     });
     // Verify old state: symlinks
-    expect(fs.lstatSync(path.join(skillsDir, 'qa')).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(path.join(skillsDir, 'autoplan')).isSymbolicLink()).toBe(true);
 
     // Run the migration (it calls gstack-relink internally)
     run(`bash ${path.join(MIGRATIONS_DIR, 'v0.15.2.0.sh')}`, {
@@ -609,7 +609,7 @@ describe('upgrade migrations', () => {
     });
 
     // After migration: real directories with SKILL.md symlinks
-    for (const skill of ['qa', 'gstack-ship', 'review']) {
+    for (const skill of ['autoplan', 'gstack-ship', 'review']) {
       const skillPath = path.join(skillsDir, skill);
       expect(fs.lstatSync(skillPath).isSymbolicLink()).toBe(false);
       expect(fs.lstatSync(skillPath).isDirectory()).toBe(true);
@@ -1287,7 +1287,7 @@ describe('gstack-relink: a disabled skill takes its alias with it (#4308)', () =
   beforeEach(() => {
     // No connect-chrome dir in the install: the shape of a checkout made
     // without symlink support, where the alias has no source dir to discover.
-    setupMockInstall(['open-gstack-browser', 'qa']);
+    setupMockInstall(['open-gstack-browser', 'browse']);
     fs.writeFileSync(path.join(installDir, 'open-gstack-browser', 'SKILL.md'), OGB);
     // disabled_skills is read through the registry library.
     fs.copyFileSync(path.join(BIN, 'gstack-install-registry.sh'), path.join(installDir, 'bin', 'gstack-install-registry.sh'));
@@ -1308,7 +1308,7 @@ describe('gstack-relink: a disabled skill takes its alias with it (#4308)', () =
     expect(fs.existsSync(path.join(skillsDir, 'open-gstack-browser'))).toBe(false);
     expect(fs.existsSync(path.join(skillsDir, 'connect-chrome'))).toBe(false);
     expect(fs.existsSync(path.join(skillsDir, 'gstack-connect-chrome'))).toBe(false);
-    expect(fs.existsSync(path.join(skillsDir, 'qa', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(skillsDir, 'browse', 'SKILL.md'))).toBe(true);
     expect(out).not.toContain('skipped');
   });
 
@@ -1340,5 +1340,69 @@ describe('gstack-relink: a disabled skill takes its alias with it (#4308)', () =
     const root = path.join(tmpDir, 'home', 'backups', 'skills');
     const saved = fs.readdirSync(root).map((ts) => path.join(root, ts, 'gstack-connect-chrome', 'SKILL.md')).filter((f) => fs.existsSync(f));
     expect(saved.map((f) => fs.readFileSync(f, 'utf-8'))).toEqual([expect.stringContaining('my edit')]);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('POSIX / bash 3.2 missing optional helper sourcing (#5521)', () => {
+  test('gstack-relink succeeds under bash --posix when optional registry helpers are absent', () => {
+    setupMockInstall(['ship', 'browse']);
+    fs.copyFileSync(path.join(BIN, 'gstack-install-registry.sh'), path.join(installDir, 'bin', 'gstack-install-registry.sh'));
+    // Deliberately omit both optional helpers sourced by gstack-install-registry.sh.
+    fs.rmSync(path.join(installDir, 'bin', 'gstack-lock.sh'), { force: true });
+    fs.rmSync(path.join(installDir, 'bin', 'gstack-path-spelling.sh'), { force: true });
+
+    const r = Bun.spawnSync(['bash', '--posix', path.join(installDir, 'bin', 'gstack-relink')], {
+      env: {
+        ...process.env,
+        GSTACK_HOME: path.join(tmpDir, 'state'),
+        GSTACK_STATE_ROOT: '',
+        GSTACK_STATE_DIR: '',
+        GSTACK_INSTALL_DIR: installDir,
+        GSTACK_SKILLS_DIR: skillsDir,
+        GSTACK_SETUP_RUNNING: '',
+      },
+      stdout: 'pipe',
+      stderr: 'pipe',
+      timeout: 15_000,
+    });
+    expect(r.exitCode, r.stderr.toString()).toBe(0);
+    expect(fs.existsSync(path.join(skillsDir, 'gstack-ship', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(skillsDir, 'browse', 'SKILL.md'))).toBe(true);
+  });
+
+  test('gstack-install-registry.sh defines its missing-lock fallback under bash --posix -euo pipefail', () => {
+    const isolated = path.join(tmpDir, 'isolated-reg');
+    fs.mkdirSync(isolated, { recursive: true });
+    fs.copyFileSync(path.join(BIN, 'gstack-install-registry.sh'), path.join(isolated, 'gstack-install-registry.sh'));
+
+    const r = Bun.spawnSync(
+      ['bash', '--posix', '-c', 'set -euo pipefail; . "$1"; rc=0; gstack_lock_take "$2" || rc=$?; printf "rc=%s\n" "$rc"', '_', path.join(isolated, 'gstack-install-registry.sh'), path.join(tmpDir, 'lock')],
+      { stdout: 'pipe', stderr: 'pipe', timeout: 15_000 },
+    );
+    expect(r.exitCode, r.stderr.toString()).toBe(0);
+    expect(r.stdout.toString().trim()).toBe('rc=2');
+    expect(r.stderr.toString()).toContain('gstack-lock.sh is missing');
+  });
+
+  test('gstack-relink prints its diagnostic on missing state-root helper under bash --posix', () => {
+    setupMockInstall(['qa']);
+    fs.rmSync(path.join(installDir, 'bin', 'gstack-state-root.sh'), { force: true });
+
+    const r = Bun.spawnSync(['bash', '--posix', path.join(installDir, 'bin', 'gstack-relink')], {
+      env: {
+        ...process.env,
+        GSTACK_HOME: path.join(tmpDir, 'state'),
+        GSTACK_STATE_ROOT: '',
+        GSTACK_STATE_DIR: '',
+        GSTACK_INSTALL_DIR: installDir,
+        GSTACK_SKILLS_DIR: skillsDir,
+        GSTACK_SETUP_RUNNING: '',
+      },
+      stdout: 'pipe',
+      stderr: 'pipe',
+      timeout: 15_000,
+    });
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr.toString()).toContain('gstack-state-root.sh is missing');
   });
 });

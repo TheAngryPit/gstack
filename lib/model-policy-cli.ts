@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import { CODEX_EFFORT_LEVELS, MODEL_CATALOG, MODEL_CATALOG_VERSION, MODEL_PROVIDERS, MODEL_TIERS, modelCatalogSha256, type EscalationProvider, type ModelProvider, type ModelTier } from './model-catalog';
-import { newestModel } from './model-families';
+import { evalFrontier } from './eval-frontier';
+import roster from './eval-frontier.json';
 import {
   CODEX_MODEL_REPAIR,
   codexNativeModel,
@@ -25,8 +26,6 @@ import {
   classifyModel,
   detectAvailableProviders,
   ESCALATION_AUDIT_BUDGET_USD,
-  ESCALATION_CAP_MAX_USD,
-  ESCALATION_CAP_MIN_USD,
   MAX_ESCALATION_HOPS,
   normalizeBuilderProviderName,
   parseEscalationJson,
@@ -82,10 +81,10 @@ Roles:
                   provider recommendations are shown. gstack never switches your
                   session's model.
   eval-arms       The arms /eval-plan compares: defaults to the frontier eval
-                  pair (claude-opus-5-5 and gemini-4-neon). Anthropic honors
+                  pair (Opus and Neon). Anthropic honors
                   implementation_tier and model_<tier>_claude; the default
-                  Google arm stays on gemini-4-neon unless model_<tier>_openai
-                  is explicitly pinned or --provider openai is passed.
+                  Google arm stays on Neon unless model_<tier>_openai
+                  is explicitly pinned or --provider openai is passed (Astra).
                   Pricing per arm comes from lib/pricing.ts via gstack-eval-plan arms.
   agent           Default builder model for working agents (lanes, subagents,
                   backend, infrastructure, OAuth, stream proxies, VPNs, computer
@@ -121,7 +120,7 @@ Classify (zero-LLM-token deterministic JSON on stdout):
     [--tag <t>] [--tags <a,b>] [--red-main] [--prod] [--p0]
     [--ci-failures <n>] [--review-bounces <n>] [--first-use-failures <n>]
     [--tokens <n>|--tokens-m <n>] [--hours <n>] [--green-repro]
-    [--hops <n>] [--cap-usd <25..100>] [--providers <list>]
+    [--hops <n>] [--cap-usd <usd>] [--providers <list>]
     [--builder-provider <p>] [--eval-subject] [--input <path|->] [--json]
 
 Settings (gstack-config set|unset <key>):
@@ -174,12 +173,9 @@ export function codexEffortSetting(env: StateRootEnv): { value: string | null; s
   return stored ? pick(stored, 'config') : { value: null, source: 'gate-default', valid: true };
 }
 
-const GOOGLE_EVAL_PRICING_URL = 'https://ai.google.dev/gemini-api/docs/pricing';
-const GOOGLE_EVAL_VERIFIED_AT = '2026-12-06';
-
-type EvalGoogleSelection = {
+type EvalDefaultSelection = {
   role: 'eval-arms';
-  provider: 'google';
+  provider: ModelProvider | 'google';
   tier: ModelTier;
   tierFrom: TierChoice<ModelTier>;
   catalog: null;
@@ -187,14 +183,15 @@ type EvalGoogleSelection = {
   requestedModel: string;
   source: { kind: 'eval-default'; verifiedAt: string; sourceUrl: string; label: string };
 };
-type CliSelection = ModelSelection | EvalGoogleSelection;
+type CliSelection = ModelSelection | EvalDefaultSelection;
 
-function googleEvalArmSelection(config: ModelPolicyConfig): EvalGoogleSelection {
-  const model = newestModel('neon');
+function evalDefault(config: ModelPolicyConfig, provider: EvalDefaultSelection['provider']): EvalDefaultSelection {
   const tier = config.implementationTier.value;
+  const model = evalFrontier(provider === 'google' ? 'google/frontier' : provider === 'openai' ? 'openai/frontier'
+    : tier === 'frontier' ? 'anthropic/fable' : 'anthropic/opus');
   return {
     role: 'eval-arms',
-    provider: 'google',
+    provider,
     tier,
     tierFrom: config.implementationTier,
     catalog: null,
@@ -202,9 +199,9 @@ function googleEvalArmSelection(config: ModelPolicyConfig): EvalGoogleSelection 
     requestedModel: model,
     source: {
       kind: 'eval-default',
-      verifiedAt: GOOGLE_EVAL_VERIFIED_AT,
-      sourceUrl: GOOGLE_EVAL_PRICING_URL,
-      label: `R54 frontier eval default (${model}, verified ${GOOGLE_EVAL_VERIFIED_AT})`,
+      verifiedAt: roster.checked,
+      sourceUrl: 'https://github.com/garrytan/gstack/blob/main/lib/eval-frontier.json',
+      label: `frontier eval default (${model}, roster ${roster.checked})`,
     },
   };
 }
@@ -451,7 +448,7 @@ function escalationRoleResult(
     auto_escalate_source: autoEscalate.source,
     ...plan,
     audit_budget_usd: ESCALATION_AUDIT_BUDGET_USD,
-    cap_usd_range: [ESCALATION_CAP_MIN_USD, ESCALATION_CAP_MAX_USD] as const,
+    cap_usd_range: null,
     max_hops: MAX_ESCALATION_HOPS,
   };
   if (json) {
@@ -463,10 +460,10 @@ function escalationRoleResult(
   }
   const lines = [
     `escalation: auto_escalate=${autoEscalate.value} (${autoEscalate.source}) mode=${plan.provider_mode} providers=${plan.providers.join(',')}`,
-    `  audit_models (<$${ESCALATION_AUDIT_BUDGET_USD} blind read-only): ${plan.audit_models.join(', ')}`,
+    `  audit_models (blind read-only, no default dollar ceiling): ${plan.audit_models.join(', ')}`,
     `  build_model: ${plan.build_model}${plan.parallel_slice_model ? ` (parallel slices: ${plan.parallel_slice_model} ${plan.parallel_slice_reasoning})` : ''}`,
     `  review_model: ${plan.review_model ?? 'none'}`,
-    `  guardrails: cap $${ESCALATION_CAP_MIN_USD}-$${ESCALATION_CAP_MAX_USD}/leg, max_hops=${MAX_ESCALATION_HOPS}, eval-subject immune`,
+    `  guardrails: no default cap or hop ceiling (explicit --cap-usd honored), eval-subject immune`,
     `(${OFFLINE_NOTE})`,
   ];
   return { code: 0, stdout: lines.join('\n') + '\n', stderr: '' };
@@ -565,9 +562,6 @@ function parseClassifyArgs(args: string[]): ParsedClassifyArgs | ModelsCliResult
       if (value === null) return usage('--cap-usd needs a value', jsonFlag);
       const parsed = parseNonNegativeNumber(value, name);
       if ('error' in parsed) return usage(parsed.error, jsonFlag);
-      if (parsed.value < ESCALATION_CAP_MIN_USD || parsed.value > ESCALATION_CAP_MAX_USD) {
-        return usage(`--cap-usd must be between ${ESCALATION_CAP_MIN_USD} and ${ESCALATION_CAP_MAX_USD}`, jsonFlag);
-      }
       cliOverrides.capUsd = parsed.value;
     } else if (name === '--providers' || name === '--provider') {
       if (value === null) return usage(`${name} needs a value`, jsonFlag);
@@ -723,19 +717,15 @@ export function modelsMain(args: string[], env: StateRootEnv = process.env, plat
   const cliSelections: CliSelection[] = [];
   const errors: CliError[] = [];
   if (command === 'resolve' && role === 'eval-arms') {
-    if (providerArg === 'google') {
-      cliSelections.push(googleEvalArmSelection(config));
-    } else if (provider) {
-      attempt('implementation', provider, () => resolveImplementationModels({ provider, env, platform, cwd, config }), selections, errors);
-      for (const s of selections) { (s as { role: string }).role = 'eval-arms'; cliSelections.push(s); }
-    } else {
-      attempt('implementation', 'anthropic', () => resolveImplementationModels({ provider: 'anthropic', env, platform, cwd, config }), selections, errors);
-      if (config.overrides.openai[config.implementationTier.value] !== null) {
-        attempt('implementation', 'openai', () => resolveImplementationModels({ provider: 'openai', env, platform, cwd, config }), selections, errors);
-        for (const s of selections) { (s as { role: string }).role = 'eval-arms'; cliSelections.push(s); }
-      } else {
-        for (const s of selections) { (s as { role: string }).role = 'eval-arms'; cliSelections.push(s); }
-        cliSelections.push(googleEvalArmSelection(config));
+    const providers: EvalDefaultSelection['provider'][] = providerArg === 'google' ? ['google'] : provider ? [provider]
+      : ['anthropic', config.overrides.openai[config.implementationTier.value] ? 'openai' : 'google'];
+    for (const p of providers) {
+      if (p === 'google') { cliSelections.push(evalDefault(config, p)); continue; }
+      const resolved: ModelSelection[] = [];
+      attempt('implementation', p, () => resolveImplementationModels({ provider: p, env, platform, cwd, config }), resolved, errors);
+      for (const s of resolved) {
+        if (s.source.kind === 'catalog') cliSelections.push(evalDefault(config, p));
+        else { (s as { role: string }).role = 'eval-arms'; cliSelections.push(s); }
       }
     }
   } else {

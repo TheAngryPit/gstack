@@ -1,4 +1,5 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
+import { bunIsolationArgs } from '../lib/bun-isolation';
 /** Codex branch of gstack-config gbrain-refresh. Uses the existing generator. */
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, symlinkSync, writeFileSync, copyFileSync, rmdirSync, unlinkSync } from 'fs';
 import { dirname, join, resolve } from 'path';
@@ -89,7 +90,7 @@ try {
   const stage = mkdtempSync(join(state, 'gbrain-codex-refresh-'));
   const render = join(state, 'render', 'codex');
   const env = {...codexBrainProbeEnv(binding), GSTACK_HOME: stage, GSTACK_STATE_ROOT: stage, GSTACK_DETECT_NO_CACHE: '1'};
-  const detection = JSON.parse(execFileSync(process.execPath, [join(root, 'bin/gstack-gbrain-detect')], {env, cwd:binding.home, encoding:'utf8', timeout:30_000}));
+  const detection = JSON.parse(execFileSync(process.execPath, [...bunIsolationArgs(), join(root, 'bin/gstack-gbrain-detect')], {env, cwd:binding.home, encoding:'utf8', timeout:30_000}));
   if (detection.gbrain_local_status !== 'ok') throw new Error(`Selected brain was not proven reachable (${detection.gbrain_local_status}). Previous installation retained.`);
   detection.gbrain_binding_host='codex';
   detection.gbrain_mcp_mode='local-stdio';
@@ -98,7 +99,7 @@ try {
   writeFileSync(join(stage, 'gbrain-detection.json'), JSON.stringify(detection, null, 2) + '\n', {mode:0o600});
   const output = join(stage, 'render');
   const model = resolveCodexGenerationModel({explicit:arg('--model'), codexHome:binding.codexHome}).model;
-  const generation = spawnSync(process.execPath, [join(root, 'scripts/gen-skill-docs.ts'), '--host','codex','--model',model,
+  const generation = spawnSync(process.execPath, [...bunIsolationArgs(), join(root, 'scripts/gen-skill-docs.ts'), '--host','codex','--model',model,
     '--respect-detection','--out-dir',output,'--link-root',render], {env, encoding:'utf8', timeout:60_000});
   // The generator can catch a host failure yet exit zero. Diagnostics are
   // therefore a separate failure signal, never evidence of a usable render.

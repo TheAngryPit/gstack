@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun run
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /** Task-scoped enrichment caller; explicit saved binding, no automatic writes. */
 import { spawnSync } from 'child_process';
 import { loadCodexBrain, codexBrainEnv } from '../lib/gbrain-codex-binding';

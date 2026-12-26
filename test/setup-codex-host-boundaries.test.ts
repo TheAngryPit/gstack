@@ -42,13 +42,17 @@ test('setup defaults to status and only explicit installation writes synthetic h
   }
 });
 
-test('minimal Codex runtime includes native lifecycle assets without Claude assets', () => {
+for (const windows of [0, 1]) test(`Codex runtime resolves shared hook imports with IS_WINDOWS=${windows}`, () => {
   const fixture = mkdtempSync(join(tmpdir(), 'gstack-codex-assets-'));
   const source = join(fixture, 'source');
   const target = join(fixture, 'runtime');
+  const hooks = ['spawn-bin.ts', 'skill-route-hook.ts', 'skill-contract-stop-hook.ts', 'destructive-guard-hook.ts'];
   mkdirSync(join(source, 'hosts/codex/hooks'), { recursive: true });
   mkdirSync(join(source, 'hosts/claude/hooks'), { recursive: true });
   writeFileSync(join(source, 'hosts/codex/hooks/native-hook'), 'codex lifecycle asset');
+  for (const name of [...hooks, 'unrelated']) writeFileSync(join(source, 'hosts/claude/hooks', name), name);
+  const linkStart = setup.indexOf('_link_or_copy() {');
+  const link = setup.slice(linkStart, setup.indexOf('\n}', linkStart) + 2);
   const start = setup.indexOf('create_codex_runtime_root() {');
   const end = setup.indexOf('\n}', start) + 2;
   const linkDistsStart = setup.indexOf('_link_runtime_dists() {');
@@ -58,12 +62,17 @@ test('minimal Codex runtime includes native lifecycle assets without Claude asse
   const copyRuntimeSkillRefsEnd = setup.indexOf('\n}', copyRuntimeSkillRefsStart) + 2;
   const copyRuntimeSkillRefs = setup.slice(copyRuntimeSkillRefsStart, copyRuntimeSkillRefsEnd);
   try {
-    const result = spawnSync(bash, ['-eu', '-c', `_link_or_copy() { ln -s "$1" "$2"; }\n${linkDists}\n${copyRuntimeSkillRefs}\n${setup.slice(start, end)}\ncreate_codex_runtime_root "$1" "$2"`, 'fixture', source, target], {
-      encoding: 'utf8', env: { PATH: '/usr/bin:/bin', IS_WINDOWS: '0' }, timeout: 5000,
+    const result = spawnSync(bash, ['-eu', '-c', `${link}\n${linkDists}\n${copyRuntimeSkillRefs}\n${setup.slice(start, end)}\ncreate_codex_runtime_root "$1" "$2"`, 'fixture', source, target], {
+      encoding: 'utf8', env: { PATH: '/usr/bin:/bin', IS_WINDOWS: String(windows) }, timeout: 5000,
     });
     expect(result.status).toBe(0);
     expect(readFileSync(join(target, 'hosts/codex/hooks/native-hook'), 'utf8')).toBe('codex lifecycle asset');
-    expect(existsSync(join(target, 'hosts/claude'))).toBe(false);
+    if (windows) {
+      for (const name of hooks) expect(readFileSync(join(target, 'hosts/claude/hooks', name), 'utf8')).toBe(name);
+      expect(existsSync(join(target, 'hosts/claude/hooks/unrelated'))).toBe(false);
+    } else {
+      expect(existsSync(join(target, 'hosts/claude'))).toBe(false);
+    }
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }

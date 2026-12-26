@@ -30,11 +30,11 @@ Check the publisher and permissions before accepting. Follow any Gateway restart
 
 Select **gstack-openclaw** in a new chat. Try this first.
 
-> “The discount disappears when I refresh the cart. I want a bug report without touching the code. Which workflow would you use? Stop after choosing.”
+> “A discount disappears when I refresh the cart. Which guide would you use to check the proposed fix in a pull request? Stop after choosing.”
 
-Expect **qa-only**. It records steps and evidence. **qa** can also fix the bug.
+Expect **review**. It checks the diff for regressions and missing proof.
 
-Choosing a guide works without a checkout, browser or credentials. To run the test, [connect the tools](#connect-the-tools) and give your agent a test URL it can use.
+Choosing a guide works without a checkout, browser or credentials. To inspect the change, [connect the tools](#connect-the-tools) and point the agent to the diff.
 
 ## What to ask next
 
@@ -42,7 +42,7 @@ Choosing a guide works without a checkout, browser or credentials. To run the te
 | --- | --- |
 | “Before we build coupons, what should happen when two discounts overlap?” | `plan-eng-review` |
 | “Review this diff. Can a refresh still drop the discount?” | `review` |
-| “Reproduce it on staging, fix it locally and rerun the same steps.” | `qa` |
+| “Check the planned checkout layout before implementation.” | `plan-design-review` |
 | “Run the release checks and open a PR. Stop before merge.” | `gstack-ship` |
 
 Already working in Fuller Stack or Pstack Extras? Ask for the missing check in that conversation. Gstack brings the findings back to the same plan. Both plugins are optional.

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
 # Reconcile the user-level Codex hooks.json lifecycle bridge.
 HERE="$(cd "$(dirname "$0")" && pwd)" || exit 2
-exec bun "$HERE/gstack-codex-hooks.ts" "$@"
+exec bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/gstack-codex-hooks.ts" "$@"

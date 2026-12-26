@@ -307,8 +307,6 @@ Present the reviewed design doc to the user via AskUserQuestion:
 
 {{GBRAIN_SAVE_RESULTS}}
 
-{{BRAIN_WRITE_BACK}}
-
 {{BRAIN_CACHE_REFRESH}}
 
 ---
@@ -551,14 +549,7 @@ SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) || true
 ~/.claude/skills/gstack/bin/gstack-developer-profile --log-session '{"date":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","mode":"resources","project_slug":"'"${SLUG:-unknown}"'","signal_count":0,"signals":[],"design_doc":"","assignment":"","resources_shown":["URL1","URL2","URL3"],"topics":[]}' 2>/dev/null || true
 ```
 
-2. Log the selection to analytics:
-```bash
-GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-mkdir -p "$GSTACK_STATE_ROOT"/analytics
-echo '{"skill":"office-hours","event":"resources_shown","count":NUM_RESOURCES,"categories":"CAT1,CAT2","ts":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' >> "$GSTACK_STATE_ROOT"/analytics/skill-usage.jsonl 2>/dev/null || true
-```
-
-3. Use AskUserQuestion to offer opening the resources:
+2. Use AskUserQuestion to offer opening the resources:
 
 Present the selected resources and ask: "Want me to open any of these in your browser?"
 
@@ -583,7 +574,7 @@ strongest retention).
 **Filter by installed availability first.** Check your available-skills list before
 recommending or offering to launch a skill — never offer to launch or invoke a skill
 that is not installed (for example, `/plan-design-review` is in the opt-in `design`
-pack and is absent on a default Core-10 install). When a mode-mapped skill is not
+pack and is absent on a default core install). When a mode-mapped skill is not
 installed, omit it from the launch options, recommend an installed alternative
 (`/plan-eng-review` or `/plan-ceo-review`), and note how to add it without replacing
 saved packs: `./setup --add-include plan-design-review`.
@@ -654,8 +645,7 @@ fi
 ```
 
 Replace DESIGN_DOC_PATH with that path, or with nothing if no doc was written. In host plan mode, set HOST_PLAN_PATH to the absolute path of the plan file holding this doc, else nothing; its edits are written through to the doc, the source of truth. After `PLAN_COPY: written through`, rewrite any repo copy from the doc (Phase 5 scan rule). OUTCOME is `success`
-only after `DESIGN_DOC: ok`; otherwise use `abort` if the user ended the session, else `error`
-with FAILED_STEP `design_doc`.
+only after `DESIGN_DOC: ok`; otherwise use `abort` if the user ended the session, else `error`.
 
 ---
 

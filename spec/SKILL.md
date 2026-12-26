@@ -23,7 +23,7 @@ triggers:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/spec/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `06283b2a5fac` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/spec/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/spec/sections/preamble.md`
 
@@ -557,16 +557,14 @@ Add to the standard template:
   passed the "is this worth building" bar.
 - **After `/spec`:** if the spec describes architectural or design risk that
   needs review before implementation starts, suggest `/plan-eng-review` (or
-  `/autoplan` for the full review gauntlet).
+  `/autoplan --full` for the full review gauntlet).
 - **For implementation:** the issue itself is the handoff. The implementer can
   open it and execute without re-asking the user.
   **Implementation model:** relay model/source from `"$HOME/.claude/skills/gstack/bin/gstack-models" resolve --role implementation --provider anthropic`. gstack cannot change this session. Recommend only; no spawn or config edits unless asked. On error, relay its repair, not a model. [Policy setup](https://github.com/garrytan/gstack/blob/main/docs/model-policy.md).
-- **`/gstack-ship` integration:** when `/gstack-ship` opens a PR for a worktree that contains
-  a `/spec` archive (frontmatter `spec_issue_number: <N>`) AND the PR delivers
-  the full spec (acceptance criteria checked off per `/gstack-ship`'s existing
-  plan-completion gate), `/gstack-ship` adds `Closes #<N>` to the PR body so merging
-  auto-closes the source issue. Conditional — partial PRs do not auto-close, and
-  the source issue is never inferred from the branch name.
+- **Closing the issue:** `/gstack-ship` adds `Closes #<N>` to the pull request when
+  the change does all of the issue it was built from. Tell the person or agent who
+  implements it the issue number. A pull request that does only part of the spec
+  leaves the issue open.
 
 ---
 

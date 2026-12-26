@@ -1,9 +1,8 @@
 /**
  * review-hunks — pure diff-hunk parsing, locus classification, and test-gap / broken-test helpers.
  *
- * Kept as a leaf module (importing only ./frontend-scope) so both lib/review-scope.ts and
- * lib/review-precision.ts (loaded by hook bundles that copy only lib/) share one implementation
- * without pulling scripts/ into hook runtimes.
+ * Kept as a leaf module (importing only ./frontend-scope) so
+ * lib/review-precision.ts (loaded by hook bundles that copy only lib/) needs no scripts/.
  */
 import { TEST_PATH_ERE } from './frontend-scope';
 
@@ -84,24 +83,6 @@ export function parseHunks(diff: string, untracked: readonly string[] = []): Hun
   }
   for (const p of untracked) if (p) map[normalizePath(p)] = 'whole';
   return map;
-}
-
-/**
- * The lines both hunk maps touched, for the paths in `only` (every path when omitted); other paths keep their range. A fix
- * range read across a merge of the base (`git diff <range-base>`) also holds what that merge brought; in the files the merge
- * changed, only the lines the branch diff touched too are the PR's own change since the range base.
- */
-export function intersectHunks(range: HunkMap, diff: HunkMap, only?: ReadonlySet<string>): HunkMap {
-  const out: HunkMap = Object.create(null);
-  for (const [p, r] of Object.entries(range)) {
-    if (only && !only.has(p)) { out[p] = r; continue; }
-    const d = Object.hasOwn(diff, p) ? diff[p] : undefined;
-    if (d === undefined) continue;
-    if (r === 'whole' || d === 'whole') { out[p] = r === 'whole' ? d : r; continue; }
-    const both = r.flatMap(([a, b]) => d.filter(([c, e]) => c <= b && a <= e).map(([c, e]): [number, number] => [Math.max(a, c), Math.min(b, e)]));
-    if (both.length) out[p] = both;
-  }
-  return out;
 }
 
 export function inHunks(hunks: HunkMap, filePath: string, line: number | undefined, context: number): boolean {

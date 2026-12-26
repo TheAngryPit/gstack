@@ -64,57 +64,27 @@ describe('original source to native obligations', () => {
     }
   });
 
-  test('every current autoplan reviewer criterion survives in its distinct native lens', () => {
-    const phases = ['ceo', 'design', 'dx', 'eng'] as const;
-    const criteriaByPhase: Record<(typeof phases)[number], string[]> = {
-      ceo: ['Challenge the strategic foundations', '10x more impactful', 'What alternatives were dismissed', 'competitive or market risks'],
-      design: ['information hierarchy', 'interaction states', 'responsive strategy', 'accessibility requirements'],
-      dx: ['Time to hello world', 'Errors, agent-ready (what, fix, recovery, code, context, trace, redaction, channel), capped per Pass 3 (CAP4/CAP6)', 'API/CLI design', 'Upgrade path'],
-      eng: ['Review architecture, edge cases, complexity', 'concrete security harms', 'Section 3 (Test Review)'],
-    };
-    for (const phase of phases) {
-      const path = `autoplan/sections/${phase}-phase.md.tmpl`;
-      const source = read(path);
-      const output = adaptNativeTemplate(read(path), ctx('autoplan'), path);
-      for (const criterion of criteriaByPhase[phase]) {
-        expect(normalize(source).toLowerCase()).toContain(criterion.toLowerCase());
-        expect(normalize(output).toLowerCase()).toContain(criterion.toLowerCase());
-      }
-      expect(output).toContain('primary reviewer stays independent');
-      expect(output).toContain('Native reviewer B');
-      expect(output).toContain('review_not_run');
-      expect(output).not.toContain('codex exec');
-      expect(output).not.toContain('subagent_type');
-      const originalOutputs = source.slice(source.indexOf('**Mandatory outputs'));
-      if (source.includes('**Mandatory outputs')) {
-        for (const line of originalOutputs.split('\n').filter(line => line.startsWith('- '))) {
-          expect(output).toContain(line);
-        }
-      }
-    }
-  });
-
-  test('autoplan retains all consensus dimensions, ordered phases, user challenges and reruns', () => {
-    const path = 'autoplan/SKILL.md.tmpl';
-    const output = adaptNativeTemplate(read(path), ctx('autoplan'), path);
-    const gate = read('autoplan/sections/gate-and-completion.md.tmpl');
-    const intakePath = 'autoplan/sections/intake-and-preflight.md.tmpl';
-    const intake = adaptNativeTemplate(read(intakePath), ctx('autoplan'), intakePath);
-    const headings = ['## Phase 1: CEO', '## Phase 2: Design', '## Phase 2.5: DX', '## Phase 3: Eng', '## Phase 4: Final'];
-    expect(headings.map(h => output.indexOf(h))).toEqual(headings.map(h => output.indexOf(h)).sort((a,b) => a-b));
-    for (const contract of ['The 6 Decision Principles', 'Mechanical', 'Taste', 'User Challenge', 'never auto-decide User Challenges', 'Decision Audit Trail', '## Decision Audit Trail', '| # | Phase | Decision | Classification | Principle | Rationale | Rejected |', 'max 3 cycles', 're-run Eng, re-present the gate.', 'human gate']) expect(output + gate + intake).toContain(contract);
-    expect(normalize(intake).toLowerCase()).toContain('an unavailable required review stays pending');
-    for (const phase of ['ceo', 'dx', 'eng']) {
-      const path = `autoplan/sections/${phase}-phase.md.tmpl`;
-      const source = read(path);
-      const rendered = adaptNativeTemplate(read(path), ctx('autoplan'), path);
-      for (const line of source.split('\n').filter(line => /^  [1-6]\. .*—/.test(line))) expect(rendered).toContain(line);
-    }
-    const dx = adaptNativeTemplate(read('autoplan/sections/dx-phase.md.tmpl'), ctx('autoplan'), 'autoplan/sections/dx-phase.md.tmpl');
-    expect(dx).not.toContain('Eng: <insert Eng consensus');
-    expect(dx).toContain('Design: <insert Design consensus summary');
-    expect(dx).toContain('CEO: <insert CEO consensus summary');
-  });
+  for (const host of ['codex', 'openclaw']) {
+    test(`${host} autoplan preserves every planning criterion and the single approval gate`, () => {
+      const file = 'autoplan/SKILL.md.tmpl';
+      const original = git('show', `${ORIGINAL}:${file}`);
+      const native = adaptNativeTemplate(read(file), ctx('autoplan', host), file);
+      const plan = original.slice(original.indexOf('## 2. Think it through once'), original.indexOf('## 4.'));
+      for (const criterion of ['what outcome would matter 10x more', 'What can fail', 'empty, loading', 'each error say', '## Big decisions']) expect(plan).toContain(criterion);
+      expect(native).toContain(plan);
+      expect(native).toContain('## Research first');
+      expect(native).toContain('gstack-autoplan prior-art check');
+      expect(native).toContain(host === 'codex' ? 'fork_turns: "none"' : 'sessions_spawn');
+      expect(native).not.toMatch(/gstack-autoplan run|DRIVER\.md|ExitPlanMode/);
+      expect(native).toContain('review_not_run');
+      expect(native).toContain('gstack-autoplan next --no-outside');
+      expect(native.match(/## 5\. One approval step/g)).toHaveLength(1);
+      expect(native).toContain('**STOP** and wait for the reply');
+      expect(native).toContain('--gate-rev <n>');
+      expect(native).toContain('--by human');
+      expect(native).toContain('They say no:** stop');
+    });
+  }
 
   test('native opinions keep mutually exclusive scope, all mode criteria and fail-closed order', () => {
     const output = RESOLVERS.NATIVE_OPINION_MODES(ctx('review'));
@@ -145,40 +115,19 @@ describe('original source to native obligations', () => {
         'Wait for its answer before applying that remedy',
       ]) expect(planEng).toContain(clause);
 
-      const ship = rendered('ship', 'sections/test-coverage.md');
-      for (const clause of ['**Test value bar.**', 'tests_rejected', 'no_credible_regression', 'covered_elsewhere', 'implementation_coupled']) expect(ship).toContain(clause);
-      expect(ship).toContain('### Shared native worker dispatch');
-      expect(ship).not.toMatch(/subagent_type|run_in_background|Agent tool/);
-
-      const shipAdversarial = rendered('ship', 'sections/adversarial.md');
-      for (const clause of [
-        'DIFF_TOTAL >= 200',
-        'Required primary native adversarial pass',
-        'review_not_run',
-        'status:"unavailable"',
-        'Fixes queued after native completion',
-        'pending Step 11.5',
-        "never resets Step 9's two-round cap",
-        'prior_rounds + PASS >= 2',
-        'STOP for Captain/human disposition',
-        'brief=light-reliability',
-        '`RANGE_BASE..HEAD`',
-        'Supply both commit SHAs and the corresponding diff in the packet',
-        'zero risk signals and no classifier errors',
-        'keep the standard defensive-review brief',
-        'Native complete with no queued fixes',
-      ]) expect(shipAdversarial).toContain(clause);
-      expect(shipAdversarial).not.toMatch(/Agent tool|subagent_type|claude -p|codex exec|three-cycle/);
-      const shipArmy = rendered('ship', 'sections/review-army.md');
-      expect(shipArmy).toContain('brief=light-reliability');
-      expect(shipArmy).toContain('zero risk signals and no classifier errors');
+      const ship = rendered('ship');
+      for (const clause of ['A run that executed no tests', 'gstack-ship-release push', '--sha <tested-sha>',
+        'Merge only if the person asked', 'gstack-land-check', '--match-head-commit <sha>']) expect(ship).toContain(clause);
+      expect(ship).not.toMatch(/Agent tool|subagent_type|claude -p|codex exec/);
 
       const review = rendered('review');
       for (const clause of ['Native second-opinion modes', 'exactly ONE mode', 'GATE FAIL', 'logical gaps', 'Recommendation:']) expect(review).toContain(clause);
       const nativeReview = review.slice(review.indexOf('## Native second-opinion modes'));
       expect(nativeReview).not.toMatch(/codex exec|claude -p/);
       const reviewAdversarial = rendered('review', 'sections/edge-case-audit.md');
-      for (const clause of ['DIFF_TOTAL >= 200', 'Required primary native adversarial pass', 'Native contexts do not fill missing outside provider coverage', 'Return all findings and structured-review decisions to Step 5', 'do not start an inner repair loop']) expect(reviewAdversarial).toContain(clause);
+      expect(review).toContain("Two more readers, for harm that can't be undone or when asked");
+      for (const clause of ['Step 4.8', 'review_not_run', 'concrete counterexample', 'Step 5', 'without an inner repair loop', 'fork_turns: "none"']) expect(reviewAdversarial).toContain(clause);
+      expect(reviewAdversarial).not.toMatch(/claude -p|codex exec/);
 
       const officeHours = rendered('office-hours', 'sections/design-and-handoff.md');
       for (const clause of ['fresh task through', 'complete findings schema', 'all five review dimensions', 'complete verdict JSON', 'actual handle and await terminal completion']) expect(officeHours).toContain(clause);
@@ -202,23 +151,14 @@ describe('original source to native obligations', () => {
     }
   });
 
-  test('source tracing and packet-only review have explicit different proof limits', () => {
-    const output = RESOLVERS.REVIEW_ARMY(ctx('review')).replace(/\s+/g, ' ');
-    expect(output).toContain('FULL selected specialist checklist');
-    expect(output).toContain('bounded read-only source inspection');
-    expect(output).toContain('Missing paths remain unverified');
-    expect(output).toContain('Failed, timed-out or unavailable contexts are review_not_run, not NO FINDINGS or completed/clean coverage.');
-    expect(output).toContain('A timeout alone does not prove termination.');
-    expect(output).toContain('Keep completion pending while selected coverage remains unresolved.');
-    expect(output).toContain('evidence_paths, helper_target');
-    expect(output).toContain('never label a demonstrated defect advisory merely because sharing a helper could fix it');
-    expect(output).toContain('zero returned findings from a failed attempt is not a clean review');
-    expect(output).toContain('ASK-only');
-    expect(output).toContain('quality_score = max(0, 10 -');
-    expect(output).toContain('### Red Team dispatch (conditional)');
-    expect(output).toContain('exact approved diff plus relevant source/test');
-    expect(output).not.toMatch(/Agent tool|subagent_type|claude -p|codex exec/);
-
+  test('the cross-cutting reader uses the native host and waits for evidence', () => {
+    for (const host of ['codex', 'openclaw']) {
+      const output = normalize(RESOLVERS.REVIEW_ARMY(ctx('review', host)));
+      for (const clause of ['cross-cutting.md', 'A timeout does not prove', 'incomplete, never clean',
+        'Edit nothing', 'fingerprint', 'Never lower a severity', 'quality_score', 'read-only',
+        ...host === 'codex' ? ['spawn_agent', 'fork_turns: "none"', 'wait_agent', 'review_not_run'] : ['sessions_spawn', 'sessions_yield', 'runId']]) expect(output).toContain(clause);
+      expect(output).not.toMatch(/Agent tool|subagent_type|claude -p|codex exec/);
+    }
   });
 
   test('native preference instructions separate optional choices from permission decisions', () => {
@@ -235,8 +175,11 @@ describe('original source to native obligations', () => {
   test('source drift is an explicit failure instead of silently retaining legacy dispatch', () => {
     expect(() => replaceBlock('no matching section', 'start', 'end', 'native')).toThrow('anchor drift');
     expect(() => replaceBlock('start start end', 'start', 'end', 'native')).toThrow('anchor drift');
-    const path = 'autoplan/sections/ceo-phase.md.tmpl';
-    expect(() => adaptNativeTemplate(read(path).replace('{{OUTSIDE_INVOCATION:autoplan}}', '{{CHANGED_INVOCATION}}'), ctx('autoplan'), path)).toThrow('Autoplan ceo native dispatch anchor drift');
+    const path = 'autoplan/SKILL.md.tmpl';
+    const marker = '## 4. One read by another model';
+    for (const changed of ['', marker + marker]) {
+      expect(() => adaptNativeTemplate(read(path).replace(marker, changed), ctx('autoplan'), path)).toThrow('anchor drift');
+    }
     const shotgunTemplate = read('design-shotgun/SKILL.md.tmpl');
     expect(shotgunTemplate.match(/\{\{DESIGN_SHOTGUN_GENERATION\}\}/g)).toHaveLength(1);
     expect(RESOLVERS.DESIGN_SHOTGUN_GENERATION(ctx('design-shotgun'))).toContain("Codex's built-in `$imagegen` skill");

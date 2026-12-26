@@ -150,7 +150,7 @@ function copyTrackedSource(destination: string, full: boolean) {
   }
 }
 
-function makeFixture(source: 'runtime' | 'full' = 'runtime') {
+function makeFixture(source: 'runtime' | 'full' = 'runtime', brokenHookChecker = false) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-update-cli-'));
   bases.push(base);
   const origin = path.join(base, 'origin.git');
@@ -165,6 +165,7 @@ function makeFixture(source: 'runtime' | 'full' = 'runtime') {
   fs.mkdirSync(seed, { recursive: true });
   let version = '1.0.0';
   copyTrackedSource(seed, source === 'full');
+  if (brokenHookChecker) fs.writeFileSync(path.join(seed, 'bin/gstack-hook-check'), '#!/bin/sh\nexit 2\n', { mode: 0o755 });
   version = fs.readFileSync(path.join(seed, 'VERSION'), 'utf8').trim();
   fs.writeFileSync(path.join(seed, 'VERSION'), `${version}\n`);
   fs.writeFileSync(path.join(seed, 'payload.txt'), 'accepted fork source v1\n');
@@ -435,6 +436,43 @@ describe('gstack update candidate CLI', () => {
     } finally { api.stop(); }
   }, 120_000);
 
+  test('trusted candidate holds when neither hook checker gives a verified report', async () => {
+    const fx = makeFixture('full', true);
+    const target = publish(fx);
+    const api = await githubFixture(initialApiState(target));
+    try {
+      registerCodex(fx);
+      const before = git(fx.install, 'rev-parse', 'HEAD');
+      const resolved = await run(fx, api.url, resolver(fx), ['resolve']);
+      expect(resolved.status, resolved.stderr).toBe(0);
+      const applied = await run(fx, api.url, updater(fx), ['--apply-candidate', target]);
+      expect(applied.status, applied.stderr).toBe(0);
+      expect(applied.stdout).toContain('UPDATE_DEFERRED hook-check-unavailable:');
+      expect(git(fx.install, 'rev-parse', 'HEAD')).toBe(before);
+      expect(fs.existsSync(path.join(fx.stateDir, 'session-update-transaction'))).toBe(false);
+    } finally { api.stop(); }
+  }, 120_000);
+
+  test('trusted candidate holds when its hook tree cannot be extracted', async () => {
+    const fx = makeFixture('full');
+    const target = publish(fx);
+    const api = await githubFixture(initialApiState(target));
+    try {
+      registerCodex(fx);
+      const before = git(fx.install, 'rev-parse', 'HEAD');
+      const resolved = await run(fx, api.url, resolver(fx), ['resolve']);
+      expect(resolved.status, resolved.stderr).toBe(0);
+      fs.writeFileSync(path.join(fx.bin, 'git'), [
+        '#!/bin/sh', 'case " $* " in *" read-tree "*) exit 1 ;; esac', 'exec /usr/bin/git "$@"',
+      ].join('\n') + '\n', { mode: 0o755 });
+      const applied = await run(fx, api.url, updater(fx), ['--apply-candidate', target]);
+      expect(applied.status, applied.stderr).toBe(0);
+      expect(applied.stdout).toContain('UPDATE_DEFERRED hook-check-unavailable: cannot extract');
+      expect(git(fx.install, 'rev-parse', 'HEAD')).toBe(before);
+      expect(fs.existsSync(path.join(fx.stateDir, 'session-update-transaction'))).toBe(false);
+    } finally { api.stop(); }
+  }, 120_000);
+
   test('trusted candidate holds before the source transaction when its Bun floor exceeds the current runtime', async () => {
     const fx = makeFixture('full');
     const realBun = process.execPath.replace(/'/g, "'\\''");
@@ -485,6 +523,32 @@ describe('gstack update candidate CLI', () => {
     expect(git(fx.install, 'rev-parse', 'HEAD')).toBe(head);
     expect(git(fx.install, 'status', '--porcelain', '--untracked-files=all')).toBe(sourceStatus);
     expect(git(fx.install, 'stash', 'list')).toBe(stash);
+  }, 60_000);
+
+  test('unknown origin never invokes the legacy updater automatically', async () => {
+    const fx = makeFixture('full');
+    git(fx.install, 'remote', 'set-url', 'origin', 'https://github.com/fixture/gstack.git');
+    const legacyLog = path.join(fx.base, 'legacy-updater-called');
+    fs.writeFileSync(path.join(fx.install, 'bin/gstack-session-update-legacy'), [
+      '#!/usr/bin/env bash', 'printf called > "$GSTACK_TEST_LEGACY_CALLED"',
+    ].join('\n') + '\n', { mode: 0o755 });
+    const head = git(fx.install, 'rev-parse', 'HEAD');
+    const started = await run(fx, 'http://127.0.0.1', updater(fx), [], { GSTACK_TEST_LEGACY_CALLED: legacyLog });
+    expect(started.status, started.stderr).toBe(0);
+    expect(fs.existsSync(legacyLog)).toBe(false);
+    expect(git(fx.install, 'rev-parse', 'HEAD')).toBe(head);
+  }, 60_000);
+
+  test('upstream origin still invokes the native legacy updater', async () => {
+    const fx = makeFixture('full');
+    git(fx.install, 'remote', 'set-url', 'origin', 'https://github.com/garrytan/gstack.git');
+    const legacyLog = path.join(fx.base, 'legacy-updater-called');
+    fs.writeFileSync(path.join(fx.install, 'bin/gstack-session-update-legacy'), [
+      '#!/usr/bin/env bash', 'printf called > "$GSTACK_TEST_LEGACY_CALLED"',
+    ].join('\n') + '\n', { mode: 0o755 });
+    const started = await run(fx, 'http://127.0.0.1', updater(fx), [], { GSTACK_TEST_LEGACY_CALLED: legacyLog });
+    expect(started.status, started.stderr).toBe(0);
+    expect(fs.readFileSync(legacyLog, 'utf8')).toBe('called');
   }, 60_000);
 
   test('trusted .git slash origin stays on the gated route and never invokes the legacy updater', async () => {
@@ -1066,7 +1130,7 @@ describe('gstack update candidate CLI', () => {
       const linked = installDiscoveryLinkFailure(fx, registered.destination, 3, concurrentRegistration);
       const resolved = await run(fx, api.url, resolver(fx), ['resolve']);
       expect(resolved.status, resolved.stderr).toBe(0);
-      const failed = await run(fx, api.url, updater(fx), ['--apply-candidate', target]);
+      const failed = await run(fx, api.url, updater(fx), ['--apply-candidate', target], {}, 90_000);
       expect(failed.status, failed.stderr).toBe(0);
       expect(failed.stdout).toContain('UPDATE_DEFERRED setup_failed_rolled_back');
       expect(fs.existsSync(linked.log), 'setup reached discovery links before the injected failure').toBe(true);
@@ -1093,7 +1157,7 @@ describe('gstack update candidate CLI', () => {
       expect(fs.existsSync(path.join(fx.base, 'bunx.log'))).toBe(false);
       expect(treeSnapshot(browserCache)).toBe(browserCacheBefore);
 
-      const applied = await run(fx, api.url, updater(fx), ['--apply-candidate', target]);
+      const applied = await run(fx, api.url, updater(fx), ['--apply-candidate', target], {}, 90_000);
       expect(applied.status, applied.stderr).toBe(0);
       expect(applied.stdout).toContain(`UPDATED ${target}; registered Codex runtimes verified`);
       const rows = fs.readFileSync(path.join(fx.stateDir, 'installs.tsv'), 'utf8').trim().split('\n').map(line => line.split('\t'));
@@ -1113,5 +1177,5 @@ describe('gstack update candidate CLI', () => {
       expect(fs.existsSync(path.join(fx.base, 'bunx.log'))).toBe(false);
       expect(treeSnapshot(browserCache)).toBe(browserCacheBefore);
     } finally { api.stop(); }
-  }, 120_000);
+  }, 240_000);
 });

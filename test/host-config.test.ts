@@ -398,7 +398,7 @@ describe('host-config-export.ts CLI', () => {
     const lines = stdout.split('\n');
     expect(lines).toContain('bin');
     expect(lines).toContain('ETHOS.md');
-    expect(lines).toContain('review/checklist.md');
+    expect(lines).toContain('review/greptile-triage.md');
   });
 
   test('opencode symlinks returns nested runtime assets', () => {
@@ -408,11 +408,8 @@ describe('host-config-export.ts CLI', () => {
     expect(lines).toContain('bin');
     expect(lines).toContain('browse/dist');
     expect(lines).toContain('browse/bin');
-    expect(lines).toContain('review/design-checklist.md');
     expect(lines).toContain('review/greptile-triage.md');
     expect(lines).toContain('review/specialists');
-    expect(lines).toContain('qa/templates');
-    expect(lines).toContain('qa/references');
     expect(lines).toContain('plan-devex-review/dx-hall-of-fame.md');
   });
 
@@ -502,7 +499,7 @@ describe('golden-file regression', () => {
     expect(current).toBe(golden);
   });
 
-  test('Codex render names no Claude-only subagent call, and /ship starts its audits with advertised native dispatch and completion', () => {
+  test('Codex render names no Claude-only subagent call (#4476)', () => {
     const root = path.join(GOLDEN_OUT, '.agents', 'skills');
     const claudeOnly = /subagent_type|run_in_background|TaskStop|task-notification|\bAgent tool\b/;
     const offenders: string[] = [];
@@ -519,12 +516,6 @@ describe('golden-file regression', () => {
     };
     walk(root);
     expect(offenders).toEqual([]);
-
-    const coverage = fs.readFileSync(path.join(root, 'gstack-ship', 'sections', 'test-coverage.md'), 'utf-8');
-    expect(coverage).toContain('collaboration.spawn_agent');
-    expect(coverage).toContain('Wait for actual terminal completion');
-    expect(coverage).toContain('Wait for its LAST-line JSON before applying the coverage gate.');
-    expect(fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'test-coverage.md'), 'utf-8')).toContain('`run_in_background: false`');
   });
 
   test('every Codex subagent start passes fork_turns: "none", so reviewers start without the parent conversation (GST-3091)', () => {
@@ -552,7 +543,7 @@ describe('golden-file regression', () => {
     };
     walk(root);
     expect(offenders).toEqual([]);
-    for (const skill of ['gstack-design-review/sections/outside-voices.md', 'gstack-plan-design-review/SKILL.md', 'gstack-autoplan/sections/ceo-phase.md', 'gstack-captain/SKILL.md']) {
+    for (const skill of ['gstack-plan-design-review/SKILL.md', 'gstack-context-restore/sections/transcripts.md']) {
       expect(fs.readFileSync(path.join(root, skill), 'utf-8'), skill).toContain('fork_turns: "none"');
     }
   });
@@ -628,8 +619,8 @@ describe('host config correctness', () => {
     expect(factory.frontmatter.conditionalFields![0].add).toEqual({ 'disable-model-invocation': true });
   });
 
-  test('codex restores native outside-review and Review Army resolvers', () => {
-    for (const resolver of ['CODEX_SECOND_OPINION', 'ADVERSARIAL_STEP', 'CODEX_PLAN_REVIEW', 'CODEX_DOC_REVIEW', 'DESIGN_OUTSIDE_VOICES', 'REVIEW_ARMY']) {
+  test('codex renders both code reviewers', () => {
+    for (const resolver of ['REVIEW_ARMY', 'CODEX_SECOND_OPINION', 'ADVERSARIAL_STEP', 'CODEX_PLAN_REVIEW', 'CODEX_DOC_REVIEW', 'DESIGN_OUTSIDE_VOICES']) {
       expect(codex.suppressedResolvers).not.toContain(resolver);
     }
   });
@@ -901,6 +892,7 @@ describe('Antigravity CLI host render', () => {
       expect(md).not.toMatch(/\.gemini\/(?:config\/)?skills/);
     }
     expect(read('gstack-review')).toContain('GSTACK_ROOT=~/.gemini/antigravity-cli/skills/gstack');
+    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8')).toContain('_r=~/.gemini/antigravity-cli/skills/gstack');
     expect(read('gstack-upgrade')).toContain('$ACTIVE_ROOT/.source-path');
     expect(read('gstack-upgrade')).toContain('./setup --host agy --refresh-registered');
   });
@@ -946,8 +938,8 @@ describe('Gemini CLI host render', () => {
     }
     expect(read('gstack-review')).toContain('_d=.gemini/skills/gstack');
     expect(read('gstack-review')).toContain('GSTACK_ROOT=~/$_d');
-    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'full-workflow.md'), 'utf8')).toContain('_d=.gemini/skills/gstack');
-    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'full-workflow.md'), 'utf8')).toContain('_r=~/$_d');
+    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8')).toContain('_d=.gemini/skills/gstack');
+    expect(fs.readFileSync(path.join(dir, 'gstack-review', 'sections', 'edge-case-audit.md'), 'utf8')).toContain('_r=~/$_d');
     expect(read('gstack-upgrade')).toContain('$ACTIVE_ROOT/.source-path');
     expect(read('gstack-upgrade')).toContain('./setup --host gemini --refresh-registered');
   });

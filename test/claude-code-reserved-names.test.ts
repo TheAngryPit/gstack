@@ -15,7 +15,7 @@ import { PREFIXED_SKILLS } from '../scripts/discover-skills';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const REGISTRY = path.join(ROOT, 'bin', 'gstack-install-registry.sh');
-const BINS = ['gstack-config', 'gstack-lock.sh', 'gstack-relink', 'gstack-patch-names', 'gstack-skill-name.sh', 'gstack-state-root.sh', 'gstack-install-registry.sh'];
+const BINS = ['gstack-config', 'gstack-lock.sh', 'gstack-path-spelling.sh', 'gstack-relink', 'gstack-patch-names', 'gstack-skill-name.sh', 'gstack-state-root.sh', 'gstack-install-registry.sh'];
 
 /** Names Claude Code 2.1.331 keeps from user skills: its /ship, /ship-local and /steward. */
 const CLAUDE_CODE_RESERVED = ['ship', 'ship-local', 'steward'];
@@ -48,12 +48,6 @@ test('/ship installs as /gstack-ship: template, generated skill and the always-p
   const r = spawnSync('bash', ['-c', '. "$1" && printf %s "$GSTACK_PREFIXED_SKILLS"', '_', REGISTRY], { encoding: 'utf8', timeout: 10_000 });
   expect(r.status, r.stderr).toBe(0);
   expect(r.stdout.split(/\s+/).filter(Boolean)).toEqual(PREFIXED_SKILLS);
-});
-
-test('the /ship budget child is started with /gstack-ship, never the reserved /ship', () => {
-  const src = fs.readFileSync(path.join(ROOT, 'lib', 'ship-handoff.ts'), 'utf8');
-  expect(src).toContain('`/gstack-ship --continue ');
-  expect(src).not.toMatch(/['"`]\/ship['"` ]/);
 });
 
 // Value: protects=an upgrade replaces gstack's hidden /ship with /gstack-ship in both prefix modes and keeps ship opt-outs working;
@@ -89,7 +83,7 @@ describe.skipIf(process.platform === 'win32')('gstack-relink after /ship became 
       fs.copyFileSync(path.join(ROOT, 'bin', b), path.join(install, 'bin', b));
       fs.chmodSync(path.join(install, 'bin', b), 0o755);
     }
-    for (const [dir, name] of [['ship', 'gstack-ship'], ['qa', 'qa']]) {
+    for (const [dir, name] of [['ship', 'gstack-ship'], ['browse', 'browse']]) {
       fs.mkdirSync(path.join(install, dir));
       fs.writeFileSync(path.join(install, dir, 'SKILL.md'), `---\nname: ${name}\ndescription: test\n---\n# ${dir}\n`);
     }
@@ -107,7 +101,7 @@ describe.skipIf(process.platform === 'win32')('gstack-relink after /ship became 
       expect(gone('ship')).toBe(true);
       expect(fs.readFileSync(path.join(skills, 'gstack-ship', 'SKILL.md'), 'utf8')).toContain('name: gstack-ship');
       expect(fs.readFileSync(path.join(install, 'ship', 'SKILL.md'), 'utf8')).toContain('name: gstack-ship');
-      expect(gone(prefix === 'true' ? 'gstack-qa' : 'qa')).toBe(false);
+      expect(gone(prefix === 'true' ? 'gstack-browse' : 'browse')).toBe(false);
     });
   }
 
@@ -208,7 +202,7 @@ describe.skipIf(process.platform === 'win32')('gstack-relink after /ship became 
       expect(r.status, r.stderr).toBe(0);
       expect(gone('gstack-ship')).toBe(true);
       expect(gone('ship')).toBe(true);
-      expect(gone('qa')).toBe(false);
+      expect(gone('browse')).toBe(false);
     });
   }
 });

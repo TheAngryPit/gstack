@@ -32,8 +32,9 @@
  *
  * How the browse path works: the same loopback server (so relative fetches
  * and assets behave identically), then one daemon CLI call per action —
- * `newtab --json`, `goto`, `js` polling for readiness, `pdf --from-file`,
- * `viewport` + `screenshot`, `js --out` (the daemon decodes data: URLs), and
+ * `newtab --json`, `goto`, `js` (or `eval <file>` past MAX_INLINE_JS_CHARS)
+ * polling for readiness, `pdf --from-file`, `viewport` + `screenshot`,
+ * `js`/`eval --out` (the daemon decodes data: URLs), and
  * `closetab` in a finally. Artifacts are written under /tmp (the daemon's
  * safe-dirs policy) and copied to the caller's paths. The console-error
  * bookkeeping is best-effort: after a `cookie-import` the daemon refuses `js`
@@ -155,6 +156,8 @@ export interface RenderSpec {
   steps: RenderStep[];
   /** Whole-script budget passed to the `aside repl` process. Aside caps a script at 120s. */
   timeoutMs?: number;
+  /** Start no browse call after `timeoutMs`. By default each late call still gets a second. */
+  strictTimeout?: boolean;
 }
 
 export type RenderEngine = 'aside' | 'browse';
@@ -380,7 +383,7 @@ export async function renderWithAside(spec: RenderSpec): Promise<RenderResult> {
 type PageTarget = { kind: 'url'; url: string } | { kind: 'file'; root: string; rel: string } | { kind: 'error'; error: string };
 
 function pageTarget(spec: RenderSpec): PageTarget {
-  if (/^https?:\/\//.test(spec.file)) return { kind: 'url', url: spec.file };
+  if (/^https?:\/\//i.test(spec.file)) return { kind: 'url', url: spec.file };
   const file = path.resolve(spec.file);
   if (!fs.existsSync(file)) return { kind: 'error', error: `HTML file not found: ${file}` };
   const root = path.resolve(spec.serveRoot ?? path.dirname(file));
@@ -481,6 +484,8 @@ const BROWSE_ROOTS = [
 ];
 /** The daemon only reads/writes under its safe dirs; /tmp is always one of them. */
 export const SAFE_TMP_DIR = process.platform === 'win32' ? os.tmpdir() : '/tmp';
+/** Expressions longer than this route through `browse eval <file>` instead of `browse js <expr>` to stay below Windows' 32,767-char CreateProcess (and 8,191-char .cmd) argv limits. */
+export const MAX_INLINE_JS_CHARS = 4_000;
 
 /** A regular, executable file — probing .exe/.cmd/.bat on Windows, where X_OK degrades to an existence check. */
 function executable(p: string): string | null {
@@ -576,12 +581,13 @@ function browserEnsureBin(bin: string): string | null {
 type BrowseRunner = { deadline: number; browseEnv: Record<string, string | undefined>; run: (args: string[]) => Promise<string> };
 
 /** browse CLI calls sharing one deadline. A failed call throws its most useful line, plus Chromium's own "No usable sandbox" line when the launch hit one. */
-function browseRunner(bin: string, log: string[], timeoutMs: number): BrowseRunner {
+function browseRunner(bin: string, log: string[], timeoutMs: number, strict = false): BrowseRunner {
   const browseEnv = { ...process.env, BROWSE_SESSION: '' };
   const b: BrowseRunner = {
     deadline: Date.now() + timeoutMs,
     browseEnv,
     run: async (args) => {
+      if (strict && Date.now() >= b.deadline) throw new Error(`browse ${args[0]} not started: the time limit of ${timeoutMs}ms is over`);
       const r = await runProc(bin, args, Math.max(1_000, Math.min(120_000, b.deadline - Date.now())), b.browseEnv);
       log.push(`$ browse ${args.join(' ').slice(0, 300)}\n${r.stdout}${r.stderr}`.trim());
       if (r.error || r.code !== 0) {
@@ -637,19 +643,6 @@ async function openBrowseTab(bin: string, b: BrowseRunner, log: string[]): Promi
   return tab;
 }
 
-/** The cheapest real launch of gstack's browser, for design-build preflight: open one tab, then close it. Null when it opened, else why it did not. */
-export async function launchBrowse(bin: string): Promise<string | null> {
-  const log: string[] = [];
-  const b = browseRunner(bin, log, DEFAULT_TIMEOUT_MS);
-  try {
-    const tab = await openBrowseTab(bin, b, log);
-    await runProc(bin, ['closetab', String(tab)], 15_000, b.browseEnv);
-    return null;
-  } catch (e) {
-    return (e as Error).message;
-  }
-}
-
 export async function renderWithBrowse(spec: RenderSpec, bin: string | null = resolveBrowseBin()): Promise<RenderResult> {
   const outputs: string[] = [];
   const evals: Record<number, string> = {};
@@ -661,7 +654,7 @@ export async function renderWithBrowse(spec: RenderSpec, bin: string | null = re
   const sizeErr = validateStepSizes(spec.steps);
   if (sizeErr) return fail(sizeErr);
 
-  const b = browseRunner(bin, log, spec.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const b = browseRunner(bin, log, spec.timeoutMs ?? DEFAULT_TIMEOUT_MS, spec.strictTimeout);
   const run = b.run;
   const copyOut = (src: string, out: string, i: number) => {
     if (!fs.existsSync(src)) throw new Error(`step ${i} produced no artifact (${src})`);
@@ -673,12 +666,30 @@ export async function renderWithBrowse(spec: RenderSpec, bin: string | null = re
   let work: string | undefined;
   let srv: { url: string; stop: () => void } | undefined;
   let tab: number | undefined;
+  let result: RenderResult | undefined;
   try {
-    work = fs.mkdtempSync(path.join(SAFE_TMP_DIR, 'gstack-render-browse-'));
+    const workDir = fs.mkdtempSync(path.join(SAFE_TMP_DIR, 'gstack-render-browse-'));
+    work = workDir;
     srv = openTarget(target);
     tab = await openBrowseTab(bin, b, log);
     const T = ['--tab-id', String(tab)];
-    const js = async (expr: string, extra: string[] = []) => (await run(['js', expr, ...extra, ...T])).replace(/\n$/, '');
+    let evalSeq = 0;
+    const js = async (expr: string, extra: string[] = []) => {
+      if (expr.length <= MAX_INLINE_JS_CHARS) {
+        return (await run(['js', expr, ...extra, ...T])).replace(/\n$/, '');
+      }
+      const scriptFile = path.join(workDir, `eval-${evalSeq++}.js`);
+      try {
+        fs.writeFileSync(scriptFile, expr, 'utf8');
+        return (await run(['eval', scriptFile, ...extra, ...T])).replace(/\n$/, '');
+      } finally {
+        try {
+          fs.rmSync(scriptFile, { force: true, maxRetries: 3 });
+        } catch (cleanupErr) {
+          log.push(`eval script cleanup deferred: ${(cleanupErr as Error).message}`);
+        }
+      }
+    };
     // Poll until truthy. A throw inside the page (e.g. `window.later.ok` before
     // `later` exists) is "not yet", exactly as the Aside script treats it —
     // never a render failure. `run` still throws when the daemon itself refuses.
@@ -749,13 +760,20 @@ export async function renderWithBrowse(spec: RenderSpec, bin: string | null = re
     await viewport(null);
     const errs = await bestEffortJs('JSON.stringify(window.__gstackErrs || [])', 'PAGE_ERRORS');
     if (errs !== null) log.push(`PAGE_ERRORS=${errs}`);
-    return { ok: true, engine: 'browse', outputs, evals, stdout: log.join('\n') };
+    return (result = { ok: true, engine: 'browse', outputs, evals, stdout: log.join('\n') });
   } catch (e) {
-    return fail((e as Error).message);
+    return (result = fail((e as Error).message));
   } finally {
     if (tab !== undefined) await runProc(bin, ['closetab', String(tab)], 15_000, b.browseEnv);
     srv?.stop();
-    if (work) fs.rmSync(work, { recursive: true, force: true });
+    if (work) {
+      try {
+        fs.rmSync(work, { recursive: true, force: true, maxRetries: 3 });
+      } catch (cleanupErr) {
+        log.push(`workDir cleanup failed: ${(cleanupErr as Error).message}`);
+        if (result) result.stdout = log.join('\n');
+      }
+    }
   }
 }
 

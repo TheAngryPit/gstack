@@ -22,6 +22,7 @@ mkdirSync(join(pkg, '.claude-plugin'));
 for (const file of ['package.json', 'README.md', 'assets']) cpSync(join(source, file), join(pkg, file), { recursive: true });
 copyFileSync(join(root, 'LICENSE'), join(pkg, 'LICENSE'));
 copyFileSync(join(source, 'entry.md'), join(skill, 'SKILL.md'));
+copyFileSync(join(root, 'review/second-look.md'), join(skill, 'second-look.md'));
 write('.claude-plugin/plugin.json', { name: 'gstack-openclaw', version, description });
 write('openclaw.plugin.json', {
   id: 'gstack-openclaw', name: 'Gstack for OpenClaw', version, description,
@@ -40,6 +41,14 @@ for (const dir of readdirSync(dirs).sort()) {
   if (!name || !description || routes.has(name)) throw new Error('Invalid route ' + dir);
   const path = 'workflows/' + dir;
   cpSync(from, join(skill, path), { recursive: true });
+  if (dir === 'gstack-review') {
+    const sections = join(skill, path, 'sections');
+    const army = join(sections, 'review-army.md');
+    copyFileSync(join(root, 'review/specialists/cross-cutting.md'), join(sections, 'cross-cutting.md'));
+    writeFileSync(army, readFileSync(army, 'utf8').replace('`$GSTACK_ROOT/review/specialists/cross-cutting.md`', '`cross-cutting.md` relative to this section'));
+  }
+  const portable = md.replaceAll('~/.openclaw/skills/gstack/review/second-look.md', '../../second-look.md');
+  if (portable !== md) writeFileSync(join(skill, path, 'SKILL.md'), portable);
   const summary = description.split('Voice triggers')[0].trim().replace(/\s+/g, ' ');
   const sentence = summary.match(/^.*?[.!?](?= |$)/)?.[0] ?? summary;
   routes.set(name, '- [' + name + '](' + path + '/SKILL.md) — ' + sentence);

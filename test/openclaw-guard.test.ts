@@ -19,7 +19,7 @@ test('OpenClaw uses upstream careful and the active freeze lease without running
   }});
   const run = (toolName: string, params: Record<string,string>, agentId = 'test') => check({ toolName, params }, {agentId});
   const freeze = (...args: string[]) => execFileSync('/bin/bash', [join(root,'freeze/bin/freeze-state.sh'), ...args],
-    { timeout: 5000, encoding: 'utf8', env: { ...process.env, GSTACK_STATE_ROOT: stateRoot } });
+    { timeout: 5000, encoding: 'utf8', env: { ...process.env, GSTACK_STATE_ROOT: stateRoot, CODEX_SESSION_ID: '', CLAUDE_CODE_SESSION_ID: '' } });
   const owner = freeze('acquire', allowed).match(/FREEZE_OWNER=(\w+)/)![1];
   try {
     expect((await run('apply_patch', {input:'patch'}))?.block).toBe(true);
@@ -47,17 +47,14 @@ test('OpenClaw renders native reviews, scoped memory and honest guard instructio
   for (const file of readdirSync(skills, {recursive:true, encoding:'utf8'}).filter(f => f.endsWith('.md'))) {
     expect(readFileSync(join(skills, file), 'utf8'), file).not.toMatch(/run_in_background|subagent_type|TaskStop|EXIT PLAN MODE GATE|call plan approval/);
   }
-  expect(read('ship','sections/plan-completion.md')).not.toMatch(/\$HOME\/\.(claude|codex)\/plans/);
-  expect(read('ship','sections/adversarial.md')).not.toContain('both Claude and Codex agree');
-  for (const file of ['test-coverage', 'documentation', 'greptile', 'plan-completion'])
-    expect(read('ship', 'sections/' + file + '.md')).toContain('sessions_yield');
-  for (const skill of ['ship','review']) {
-    const army = read(skill,'sections/review-army.md');
-    expect(army).toContain('sessions_spawn');
-    expect(army).toContain('fingerprint');
-    expect(army).not.toMatch(/codex exec|collaboration\.spawn_agent|fork_turns/);
-  }
-  for (const text of [read('autoplan','sections/eng-phase.md'), read('spec'), read('document-release')]) {
+  const ship = read('ship');
+  expect(ship).not.toMatch(/\$HOME\/\.(claude|codex)\/plans|both Claude and Codex agree/);
+  expect(ship).toContain('gstack-post pr-create');
+  expect(ship).toContain('head must be the commit you tested');
+  const army = read('review','sections/review-army.md');
+  expect(army).toContain('fingerprint');
+  for (const text of [army, read('autoplan'), read('spec'), read('document-release')]) {
+    expect(text).toContain('sessions_yield');
     expect(text).toContain('sessions_spawn');
     expect(text).not.toMatch(/codex exec|claude -p|collaboration\.spawn_agent/);
   }

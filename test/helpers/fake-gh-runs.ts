@@ -17,7 +17,7 @@ export interface FakeWorld {
 }
 
 /** The stub body for shipFixture's gh(): run this file with the world beside it. */
-export const fakeGhScript = (worldFile: string) => `exec bun --no-env-file --config=/dev/null '${import.meta.path}' '${worldFile}' "$@"`;
+export const fakeGhScript = (worldFile: string) => `exec bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null '${import.meta.path}' '${worldFile}' "$@"`;
 
 if (import.meta.main) {
   const [worldFile, ...a] = process.argv.slice(2);
@@ -52,5 +52,7 @@ if (import.meta.main) {
     const dir = a[a.indexOf('--dir') + 1]!;
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'tree.json'), JSON.stringify(tree));
+  } else if (a[0] === 'pr' && a[1] === 'view' && a.includes('--json') && !a.includes('-q') && !a.includes('--jq') && String(a[a.indexOf('--json') + 1] ?? '').includes('body')) {
+    process.stdout.write('{}\n');
   }
 }

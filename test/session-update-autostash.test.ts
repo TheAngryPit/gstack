@@ -65,8 +65,24 @@ function fixtureEnv(base: string, install: string, state: string) {
   return { ...process.env, GSTACK_DIR: install, GSTACK_STATE_ROOT: state, GSTACK_LEASE_DIR: path.join(base, 'leases') };
 }
 
+test('the fork dispatcher refuses a local origin before launching any updater', () => {
+  const { base, install, state } = makeFixture();
+  try {
+    const prior = git(install, 'rev-parse', 'HEAD');
+    const result = spawnSync('bash', [SCRIPT, '--apply-candidate', prior], {
+      env: fixtureEnv(base, install, state), encoding: 'utf8', timeout: 5000,
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('UPDATE_DEFERRED untrusted_origin');
+    expect(git(install, 'rev-parse', 'HEAD')).toBe(prior);
+    expect(fs.existsSync(path.join(state, 'analytics', 'session-update.log'))).toBe(false);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
 function runScript(base: string, install: string, state: string) {
-  return spawnSync('bash', [SCRIPT], {
+  return spawnSync('bash', [LEGACY_SCRIPT], {
     encoding: 'utf8',
     env: fixtureEnv(base, install, state),
     timeout: 20000,
@@ -225,7 +241,7 @@ describe('gstack-session-update lock identity + TTL (#2613)', () => {
   }
 
   function runScriptWithPath(base: string, install: string, state: string, shimDir: string) {
-    return spawnSync('bash', [SCRIPT], {
+    return spawnSync('bash', [LEGACY_SCRIPT], {
       encoding: 'utf8',
       env: { ...fixtureEnv(base, install, state), PATH: `${shimDir}:${process.env.PATH}` },
       timeout: 20000,
@@ -441,7 +457,7 @@ describe.skipIf(process.platform === 'win32')('gstack-session-update: a conflict
   }
 
   function runHook(fx: Fx, pathPrefix = '', extraEnv: Record<string, string> = {}) {
-    return spawnSync('bash', [SCRIPT], {
+    return spawnSync('bash', [LEGACY_SCRIPT], {
       encoding: 'utf8',
       env: { PATH: `${pathPrefix}${path.dirname(process.execPath)}:${process.env.PATH}`, HOME: fx.home, GSTACK_DIR: fx.install, GSTACK_STATE_ROOT: fx.state, SETUP_CALLS: fx.calls, TMPDIR: fx.base, ...extraEnv },
       timeout: 20_000,

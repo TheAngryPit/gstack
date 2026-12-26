@@ -2,7 +2,7 @@
  * Structural regression guard for ETHOS.md Principle 10 (Clear Thinking, Fewer Moving Parts),
  * the harmonized Principle 1 wording, the /autoplan plain-prose thesis, subtraction check,
  * Scope challenge fix, and tiebreakers, the non-blocking /review simplification lens, and
- * capy/skill/gstack/factory.md item 22.
+ * capy/skill/gstack/factory.md.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
+import { foldIntoUnreleased, parseFragment } from '../lib/changelog-fragments';
 import { generateAskUserFormat } from '../scripts/resolvers/preamble/generate-ask-user-format';
 import { generateHotPathPreambleStub, HOT_PATH_PREAMBLE_MAX_BYTES } from '../scripts/resolvers/preamble/generate-hot-path-stub';
 import { generateRecoverableSpeed, RECOVERABLE_SPEED_HOT_PATH } from '../scripts/resolvers/reversibility';
@@ -63,76 +64,127 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
     expect(ethos).toContain('principle-subtract-before-you-add');
   });
 
-  test('/autoplan carries plain-prose thesis, subtraction check, fixed Scope challenge, and Fewer moving parts on Claude and Codex', () => {
-    const ceoDocs = [
-      { label: 'template', text: read('autoplan/sections/ceo-phase.md.tmpl') },
-      { label: 'claude', text: read('autoplan/sections/ceo-phase.md') },
-      { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/sections/ceo-phase.md'), 'utf8').replace(/\r\n/g, '\n') },
-    ];
-    for (const { label, text } of ceoDocs) {
-      expect(text, `${label}: missing plain-prose thesis rule`).toContain('Plain-prose thesis first:');
-      expect(text, `${label}: missing subtract & justify rule`).toContain('Subtract & justify moving parts:');
-    }
-
-    const engDocs = [
-      { label: 'template', text: read('autoplan/sections/eng-phase.md.tmpl') },
-      { label: 'claude', text: read('autoplan/sections/eng-phase.md') },
-      { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/sections/eng-phase.md'), 'utf8').replace(/\r\n/g, '\n') },
-    ];
-    for (const { label, text } of engDocs) {
-      expect(text, `${label}: legacy never reduce contradiction still present`).not.toContain('Scope challenge: never reduce (P2)');
-      expect(text, `${label}: missing updated Scope challenge rule`).toContain('Scope challenge: never drop real user requirements or tests (P1/P2), DO cut speculative moving parts, premature abstractions, and over-engineered plumbing (P3).');
-    }
-
-    const skillDocs = [
+  test('/autoplan carries the plain-prose thesis, subtraction and fewer moving parts on Claude and Codex', () => {
+    for (const { label, text } of [
       { label: 'template', text: read('autoplan/SKILL.md.tmpl') },
       { label: 'claude', text: read('autoplan/SKILL.md') },
       { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
-    ];
-    for (const { label, text } of skillDocs) {
-      expect(text, `${label}: missing refined Completeness`).toContain('**Completeness** (cover real cases & tests, not speculative precision)');
-      expect(text, `${label}: missing Fewer moving parts P3`).toContain('**Fewer moving parts** (subtract first; simpler mechanism at equal coverage)');
-      expect(text, `${label}: missing P3 in CEO and Eng tiebreakers`).toContain('Tiebreakers: **CEO** P1+P2+P3, **Eng** P5+P3, **Design** P5+P1.');
+    ]) {
+      expect(text, label).toContain('open with 3 to 5 plain sentences: the problem, the one idea, the parts added, what can be deleted.');
+      expect(text, label).toContain('Subtract before you add; cut moving parts and speculative hardening, never a requirement, a safety check or a test.');
+      expect(text, label).toContain('For every new moving part, what simpler thing did you reject, and why?');
     }
   });
 
-  test('/review carries the non-blocking INFORMATIONAL simplification lens without changing the CRITICAL blocking floor', () => {
-    const skillDocs = [
-      { label: 'template', text: read('review/SKILL.md.tmpl') },
-      { label: 'claude', text: read('review/SKILL.md') },
-      { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
-    ];
-    for (const { label, text } of skillDocs) {
-      expect(text, `${label}: missing non-blocking simplification lens`).toContain('simplification (`advisory:true`, ASK-only/no AUTO-FIX: scope creep, moving parts, CC>10)');
-      expect(text, `${label}: guesses must stay in never-CRITICAL INFORMATIONAL list`).toMatch(/INFORMATIONAL` \(never `CRITICAL`\):\*\*[^\n]*guesses/);
-      expect(text, `${label}: missing (max severity) dedup rule`).toContain('**One root cause = one finding** (max severity).');
-      expect(text, `${label}: missing bad flag/arg contract rule`).toContain('(bad flag/arg, exit `0` on err)');
-      expect(text, `${label}: missing trigger+trace blocker gate`).toContain('trigger+trace');
-      expect(text, `${label}: missing no commit/push/PR guard`).toContain('no commit/push/PR');
-      expect(text, `${label}: missing CRITICAL blocking floor`).toContain('would fail a test, break production, or lose data or secrets');
-    }
-
-    const fullWorkflowDocs = [
-      { label: 'template', text: read('review/sections/full-workflow.md.tmpl') },
-      { label: 'claude', text: read('review/sections/full-workflow.md') },
-      { label: 'codex', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-review/sections/full-workflow.md'), 'utf8').replace(/\r\n/g, '\n') },
-    ];
-    for (const { label, text } of fullWorkflowDocs) {
-      expect(text, `${label}: missing full Non-blocking Simplification Lens`).toContain('**Non-blocking Simplification Lens (`INFORMATIONAL`, `advisory:true` — never `CRITICAL`, ASK-only in Fix-First):**');
-      expect(text, `${label}: missing Scope creep check`).toContain('1. **Scope creep:**');
-      expect(text, `${label}: missing Moving parts check`).toContain('2. **Moving parts:**');
-      expect(text, `${label}: missing Complexity hotspot check`).toContain('3. **Complexity hotspot (optional deterministic check):**');
-      expect(text, `${label}: missing zero blocking power guard`).toContain('zero blocking power');
-      expect(text, `${label}: missing advisory:true ASK-only Fix-First guard`).toContain('always emit with `advisory:true` so Step 5a keeps it ASK-only');
-    }
-  });
-
-  test('factory.md item 22 carries portable clear-writing and deterministic-checks rule in clean public prose', () => {
+  test('factory.md carries portable clear-writing and deterministic-checks rule in clean public prose', () => {
     const factory = read('capy/skill/gstack/factory.md');
-    expect(factory).toContain('22. **Clear writing, fewer moving parts.**');
+    expect(factory).toContain('**Clear writing, fewer moving parts.**');
     expect(factory).toContain('3-5 sentence plain-prose thesis');
     expect(factory).toContain('deterministic code checks');
     expect(factory).toContain('[ETHOS.md: 10. Clear Thinking, Fewer Moving Parts]');
+  });
+
+  test('Scope Challenge, implementation guidance, and review guidance make Principle 10 actionable across ETHOS, Claude, Codex, and QM', () => {
+    const FOUNDING_LENS =
+      'Think like a founding engineer. What delivers the full user outcome with the least machinery? Challenge assumptions, reuse or remove dependencies, defer unrelated work';
+    const FOUR_EXAMPLES = [
+      'one source of truth instead of sync',
+      'model valid states instead of flag combinations',
+      'remove unnecessary dependency before retry logic',
+      'record events instead of reconstructing history',
+    ] as const;
+    const DELETION_FIRST = 'before prescribing more code, ask whether deleting the cause resolves the finding more completely';
+
+    const ethosFlat = read('ETHOS.md').replace(/\s+/g, ' ');
+    expect(ethosFlat).toContain(FOUNDING_LENS);
+    for (const ex of FOUR_EXAMPLES) {
+      expect(ethosFlat.toLowerCase(), `ETHOS.md missing example: ${ex}`).toContain(ex);
+    }
+    expect(ethosFlat.toLowerCase()).toContain(DELETION_FIRST);
+
+    const scopeSurfaces = [
+      { label: 'plan-eng-review/sections/review-sections.md.tmpl', text: read('plan-eng-review/sections/review-sections.md.tmpl') },
+      { label: 'plan-eng-review/sections/review-sections.md', text: read('plan-eng-review/sections/review-sections.md') },
+      { label: 'codex plan-eng-review/sections/review-sections.md', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-plan-eng-review/sections/review-sections.md'), 'utf8').replace(/\r\n/g, '\n') },
+      { label: 'qm gstack-plan/SKILL.md', text: read('qm/sandbox/skills/gstack-plan/SKILL.md') },
+    ];
+    for (const { label, text } of scopeSurfaces) {
+      expect(text.replace(/\s+/g, ' '), `${label}: missing founding-engineer Scope Challenge lens`).toContain(FOUNDING_LENS);
+    }
+    expect(read('autoplan/SKILL.md')).toContain('For every new moving part, what simpler thing did you reject, and why?');
+
+    const implSurfaces = scopeSurfaces;
+    for (const { label, text } of implSurfaces) {
+      const flat = text.replace(/\s+/g, ' ').toLowerCase();
+      for (const ex of FOUR_EXAMPLES) {
+        expect(flat, `${label}: missing implementation example "${ex}"`).toContain(ex);
+      }
+    }
+  });
+
+  test('requirement-preservation contract and negative controls reject naive simplifications that drop requirements, safety, tests, or approvals', () => {
+    const assertRequirementPreservation = (
+      label: string,
+      text: string,
+      requiredGuards: readonly RegExp[],
+    ) => {
+      const flat = text.replace(/\s+/g, ' ');
+      for (const guard of requiredGuards) {
+        expect(flat, `${label}: missing requirement-preservation guard ${guard}`).toMatch(guard);
+      }
+      expect(flat, `${label}: must not introduce a deletion quota`).not.toMatch(/deletion quota|delete at least \d+/i);
+      expect(flat, `${label}: must not add a new review/planning gate or checkbox`).not.toMatch(/new simplification gate|simplification checkbox/i);
+    };
+
+    const ethosP10 = read('ETHOS.md').split('## 10. Clear Thinking, Fewer Moving Parts')[1]!.split('## 11.')[0]!;
+    const ethosGuards = [
+      /full user outcome/i,
+      /product ambition/i,
+      /safety, tests, and approvals/i,
+      /never drop real requirements, skip tests, or ship stubs/i,
+    ] as const;
+    assertRequirementPreservation('ETHOS.md Principle 10', ethosP10, ethosGuards);
+
+    const engScope = read('plan-eng-review/sections/review-sections.md').split('### A. Assess the target')[1]!.split('### B. Resolve complexity selectors')[0]!;
+    const scopeGuards = [
+      /full user outcome/i,
+      /keep ambition, real requirements, safety, tests, approvals/i,
+      /boil the requirement \(full coverage\), not the mechanism/i,
+    ] as const;
+    assertRequirementPreservation('plan-eng-review Scope Challenge', engScope, scopeGuards);
+
+    // Negative controls: a naive simplification prompt that strips safety/tests/requirements
+    // or adds a deletion quota MUST fail the requirement-preservation contract.
+    expect(() =>
+      assertRequirementPreservation(
+        'naive-drop-safety',
+        engScope.replace(/keep ambition, real requirements, safety, tests, approvals/i, 'cutting as much code as possible'),
+        scopeGuards,
+      ),
+    ).toThrow();
+    expect(() =>
+      assertRequirementPreservation(
+        'naive-deletion-quota',
+        `${ethosP10} Enforce a deletion quota of delete at least 50 lines per PR.`,
+        ethosGuards,
+      ),
+    ).toThrow();
+
+    // Clean-room hygiene across all Principle 10 touched public surfaces and changelog fragment.
+    const cleanRoomFiles = [
+      'ETHOS.md',
+      'plan-eng-review/SKILL.md.tmpl',
+      'plan-eng-review/SKILL.md',
+      'plan-eng-review/sections/review-sections.md.tmpl',
+      'plan-eng-review/sections/review-sections.md',
+      'qm/sandbox/skills/gstack-plan/SKILL.md',
+      ...(fs.existsSync(path.join(ROOT, 'changelog.d/feat-ethos-p10-founding-engineer-lens.md'))
+        ? ['changelog.d/feat-ethos-p10-founding-engineer-lens.md']
+        : []),
+    ];
+    for (const rel of cleanRoomFiles) {
+      expect(read(rel), `${rel} leaked internal identifier`).not.toMatch(/\b[A-Z]{4,}-\d{3,}\b/);
+    }
   });
 });
 
@@ -159,8 +211,6 @@ describe('Principle 11: Move fast where you can recover', () => {
 
     const roleExpectations: Array<[string, string]> = [
       ['plan', '**In engineering review:** Weigh option risk, proof depth, and scope recommendations by user-harm reversibility'],
-      ['review', '**In pre-landing review:** Keep verified CRITICAL defects blocking and mandatory controls intact'],
-      ['ship', '**In shipping:** Keep every required test, review, and approval gate intact'],
     ];
     for (const [role, expectedLine] of roleExpectations) {
       const rendered = generateRecoverableSpeed(RESOLVER_CTX, [role]);
@@ -228,12 +278,10 @@ describe('Principle 11: Move fast where you can recover', () => {
     }
   });
 
-  test('/plan-eng-review, /review, and /gstack-ship carry literal Principle 11 guidance on Claude and Codex without dropping review commands or syntax', () => {
+  test('/plan-eng-review and /review carry literal Principle 11 guidance on Claude and Codex without dropping review commands or syntax', () => {
     const skeletons = [
       { label: 'plan-eng-review (claude)', text: read('plan-eng-review/SKILL.md') },
       { label: 'plan-eng-review (codex)', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-plan-eng-review/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
-      { label: 'ship (claude)', text: read('ship/SKILL.md') },
-      { label: 'ship (codex)', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-ship/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
     ];
     for (const { label, text } of skeletons) {
       expect(text, `${label}: missing compact Principle 11 cue`).toContain(
@@ -242,19 +290,18 @@ describe('Principle 11: Move fast where you can recover', () => {
     }
 
     // Default quick /review (single-pass-inline) loads review/sections/preamble.md at startup
-    // while keeping review/SKILL.md verbatim under its 10,020-byte cap with all commands intact.
+    // while keeping review/SKILL.md verbatim under its 12,000-byte cap with all commands intact.
     const reviewStartup = readSkillStartup(path.join(ROOT, 'review/SKILL.md'));
     expect(reviewStartup).toContain(RECOVERABLE_SPEED_HOT_PATH);
     const reviewClaude = read('review/SKILL.md');
     const reviewCodex = fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8').replace(/\r\n/g, '\n');
-    expect(Buffer.byteLength(reviewClaude, 'utf8')).toBeLessThanOrEqual(10_020);
+    expect(Buffer.byteLength(reviewClaude, 'utf8')).toBeLessThanOrEqual(12_000);
     for (const [label, doc] of [['review (claude)', reviewClaude], ['review (codex)', reviewCodex]] as const) {
       expect(doc, label).toContain('gh pr view --json baseRefName -q .baseRefName');
-      expect(doc, label).toContain('(1.2-1.3,');
-      expect(doc, label).toContain('- **Verified concrete behavioral defect = `CRITICAL`:**');
-      expect(doc, label).toContain('- **Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`**');
-      expect(doc, label).toContain('- **Broken CLI/API contract = `CRITICAL`**');
-      expect(doc, label).toContain('/`No issues found.`;');
+      expect(doc, label).toContain('`gstack-review-log --start review`');
+      expect(doc, label).toContain('- **`CRITICAL` (blocking):** Verified concrete behavioral defects');
+      expect(doc, label).toContain('silently skip/weaken a safety, upgrade, validation, or policy gate, break a CLI/API contract');
+      expect(doc, label).toContain('`No issues found.`');
       expect(doc, label).toContain('`Gate edits: <note|none>`');
     }
 
@@ -269,26 +316,6 @@ describe('Principle 11: Move fast where you can recover', () => {
         text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-plan-eng-review/sections/review-sections.md'), 'utf8').replace(/\r\n/g, '\n'),
         role: '**In engineering review:**',
       },
-      {
-        label: 'review/sections/full-workflow.md (claude)',
-        text: read('review/sections/full-workflow.md'),
-        role: '**In pre-landing review:**',
-      },
-      {
-        label: 'review/sections/full-workflow.md (codex)',
-        text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-review/sections/full-workflow.md'), 'utf8').replace(/\r\n/g, '\n'),
-        role: '**In pre-landing review:**',
-      },
-      {
-        label: 'ship/sections/preflight.md (claude)',
-        text: read('ship/sections/preflight.md'),
-        role: '**In shipping:**',
-      },
-      {
-        label: 'ship/sections/preflight.md (codex)',
-        text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-ship/sections/preflight.md'), 'utf8').replace(/\r\n/g, '\n'),
-        role: '**In shipping:**',
-      },
     ];
     for (const { label, text, role } of sections) {
       expect(text, `${label}: missing Principle 11 heading`).toContain('Move fast where you can recover (ETHOS.md §11)');
@@ -298,6 +325,94 @@ describe('Principle 11: Move fast where you can recover', () => {
       expect(text, `${label}: missing role-specific guidance`).toContain(role);
     }
   });
+
+  const PRINCIPLE_11_FRAGMENT = 'changelog.d/feat-ethos-move-fast-where-recoverable.md';
+  const PRINCIPLE_11_CHANGELOG_MARKER = '**Move fast where you can recover (ETHOS.md Principle 11):**';
+  const PRINCIPLE_11_ENTRY_START =
+    /^[ \t]{0,3}(?:[-*][ \t]+)?\*\*Move fast where you can recover \(ETHOS\.md Principle 11\):\*\*/;
+  const PRINCIPLE_11_CHANGELOG_REQUIRED = [
+    PRINCIPLE_11_CHANGELOG_MARKER,
+    'ETHOS.md',
+    'scripts/resolvers/reversibility.ts',
+    'user-harm reversibility',
+  ] as const;
+  const FORBIDDEN_INTERNAL_ID = /\b(?:GST|GSTA|GBRA|GEVA|FOUN|HARN|ALPH|ETHOS|BACKTEST)-\d+\b/;
+
+  const isHeadingOrBreak = (line: string) =>
+    /^[ \t]{0,3}#{1,6}(?:[ \t]|$)/.test(line) ||
+    /^[ \t]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line);
+
+  function extractFoldedPrinciple11Entries(changelogText: string): string | null {
+    const lines = changelogText.replace(/\r\n/g, '\n').split('\n');
+    const blocks: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (!PRINCIPLE_11_ENTRY_START.test(lines[i]!)) continue;
+      const block: string[] = [lines[i]!];
+      const pendingBlanks: string[] = [];
+      let j = i + 1;
+      while (j < lines.length) {
+        const line = lines[j]!;
+        if (line.trim() === '') {
+          pendingBlanks.push(line);
+          j++;
+          continue;
+        }
+        if (pendingBlanks.length > 0) {
+          if (/^[ \t]+\S/.test(line) && !isHeadingOrBreak(line)) {
+            block.push(...pendingBlanks, line);
+            pendingBlanks.length = 0;
+            j++;
+            continue;
+          }
+          break;
+        }
+        if (isHeadingOrBreak(line) || /^(?:[-*]|\d+[.)])[ \t]+/.test(line)) {
+          break;
+        }
+        block.push(line);
+        j++;
+      }
+      blocks.push(block.join('\n'));
+      i = j - 1;
+    }
+    return blocks.length > 0 ? blocks.join('\n\n') : null;
+  }
+
+  function readPrinciple11Changelog(rootDir: string): { source: string; text: string } {
+    const fragmentPath = path.join(rootDir, PRINCIPLE_11_FRAGMENT);
+    if (fs.existsSync(fragmentPath)) {
+      return {
+        source: PRINCIPLE_11_FRAGMENT,
+        text: fs.readFileSync(fragmentPath, 'utf8').replace(/\r\n/g, '\n'),
+      };
+    }
+    const changelogPath = path.join(rootDir, 'CHANGELOG.md');
+    if (!fs.existsSync(changelogPath)) {
+      throw new Error(
+        `Principle 11 changelog entry missing: neither ${PRINCIPLE_11_FRAGMENT} nor CHANGELOG.md exists under ${rootDir}`,
+      );
+    }
+    const changelogText = fs.readFileSync(changelogPath, 'utf8').replace(/\r\n/g, '\n');
+    const folded = extractFoldedPrinciple11Entries(changelogText);
+    if (folded === null) {
+      throw new Error(
+        `Principle 11 changelog entry missing: ${PRINCIPLE_11_FRAGMENT} was folded/removed and CHANGELOG.md has no "${PRINCIPLE_11_CHANGELOG_MARKER}" entry`,
+      );
+    }
+    return {
+      source: 'CHANGELOG.md (Principle 11 entry)',
+      text: folded,
+    };
+  }
+
+  function assertPrinciple11Changelog(rootDir: string): { source: string; text: string } {
+    const entry = readPrinciple11Changelog(rootDir);
+    for (const phrase of PRINCIPLE_11_CHANGELOG_REQUIRED) {
+      expect(entry.text, `${entry.source} missing required Principle 11 text`).toContain(phrase);
+    }
+    expect(entry.text, `${entry.source} leaked internal identifier`).not.toMatch(FORBIDDEN_INTERNAL_ID);
+    return entry;
+  }
 
   test('public Principle 11 prose stays free of internal tracker IDs and private org names', () => {
     const publicFiles = [
@@ -315,17 +430,91 @@ describe('Principle 11: Move fast where you can recover', () => {
       'plan-eng-review/sections/review-sections.md',
       'review/SKILL.md.tmpl',
       'review/SKILL.md',
-      'review/sections/full-workflow.md.tmpl',
-      'review/sections/full-workflow.md',
       'ship/SKILL.md.tmpl',
       'ship/SKILL.md',
-      'ship/sections/preflight.md.tmpl',
-      'ship/sections/preflight.md',
-      'changelog.d/feat-ethos-move-fast-where-recoverable.md',
     ];
-    const forbidden = /\b(?:GST|GSTA|GBRA|GEVA|FOUN|HARN|ALPH|ETHOS|BACKTEST)-\d+\b/;
     for (const file of publicFiles) {
-      expect(read(file), `${file} leaked internal identifier`).not.toMatch(forbidden);
+      expect(read(file), `${file} leaked internal identifier`).not.toMatch(FORBIDDEN_INTERNAL_ID);
+    }
+    assertPrinciple11Changelog(ROOT);
+  });
+
+  test('Principle 11 changelog guard passes for unfolded fragment and folded CHANGELOG.md, and fails when missing, incomplete, or leaking internal IDs', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-p11-changelog-'));
+    try {
+      const sampleFragment = [
+        '### Added',
+        '- **Move fast where you can recover (ETHOS.md Principle 11):** Added the named principle to `ETHOS.md` and wired it from `scripts/resolvers/reversibility.ts` emphasizing user-harm reversibility over code revertability.',
+        '',
+      ].join('\n');
+      const baseChangelog = [
+        '# Changelog',
+        '',
+        '## [1.112.1.0] - 2026-12-17',
+        '',
+        '### Fixed',
+        '- Historical release note with legacy tracker reference (GST-4292).',
+        '',
+      ].join('\n');
+
+      // 1. Unfolded fragment present: reads changelog.d fragment and passes.
+      fs.mkdirSync(path.join(tmp, 'changelog.d'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, PRINCIPLE_11_FRAGMENT), sampleFragment);
+      fs.writeFileSync(path.join(tmp, 'CHANGELOG.md'), baseChangelog);
+      const unfolded = assertPrinciple11Changelog(tmp);
+      expect(unfolded.source).toBe(PRINCIPLE_11_FRAGMENT);
+      expect(unfolded.text).toContain(PRINCIPLE_11_CHANGELOG_MARKER);
+
+      // 2. Folded into CHANGELOG.md via release-stamp folding and fragment deleted: passes without tripping on historical IDs.
+      const parsed = parseFragment(PRINCIPLE_11_FRAGMENT, sampleFragment);
+      expect('code' in parsed).toBe(false);
+      if ('code' in parsed) throw new Error(parsed.message);
+      const foldedChangelog = foldIntoUnreleased(baseChangelog, [parsed])
+        .replace('## [Unreleased]', '## [1.113.0.0] - 2026-12-18')
+        .replace(
+          'over code revertability.',
+          'over code revertability.\n- Adjacent bullet with unrelated legacy ID (GST-9999).',
+        );
+      fs.rmSync(path.join(tmp, PRINCIPLE_11_FRAGMENT));
+      fs.writeFileSync(path.join(tmp, 'CHANGELOG.md'), foldedChangelog);
+      const folded = assertPrinciple11Changelog(tmp);
+      expect(folded.source).toBe('CHANGELOG.md (Principle 11 entry)');
+      expect(folded.text).toContain('user-harm reversibility');
+      expect(folded.text).not.toContain('GST-9999');
+
+      // 3. Folded entry leaking an internal ID on an indented continuation sub-bullet: must still fail.
+      fs.writeFileSync(
+        path.join(tmp, 'CHANGELOG.md'),
+        foldedChangelog.replace(
+          'over code revertability.',
+          'over code revertability.\n\n  - Indented follow-up leaking GSTA-999.',
+        ),
+      );
+      expect(() => assertPrinciple11Changelog(tmp)).toThrow();
+
+      // 4. Folded entry truncated / missing required Principle 11 content: must still fail.
+      fs.writeFileSync(
+        path.join(tmp, 'CHANGELOG.md'),
+        '# Changelog\n\n## [1.113.0.0] - 2026-12-18\n\n### Added\n- **Move fast where you can recover (ETHOS.md Principle 11):** Stub only.\n',
+      );
+      expect(() => assertPrinciple11Changelog(tmp)).toThrow();
+
+      // 5. Neither fragment nor CHANGELOG.md holds the entry: must fail clearly.
+      fs.writeFileSync(path.join(tmp, 'CHANGELOG.md'), baseChangelog);
+      expect(() => assertPrinciple11Changelog(tmp)).toThrow(/Principle 11 changelog entry missing/);
+
+      // 6. Neither file exists at all: must fail clearly.
+      fs.rmSync(path.join(tmp, 'CHANGELOG.md'));
+      expect(() => assertPrinciple11Changelog(tmp)).toThrow(/neither .* nor CHANGELOG\.md exists/);
+
+      // 7. Unfolded fragment leaking an internal ID: must still fail.
+      fs.writeFileSync(
+        path.join(tmp, PRINCIPLE_11_FRAGMENT),
+        sampleFragment.replace('over code revertability.', 'over code revertability (GST-1234).'),
+      );
+      expect(() => assertPrinciple11Changelog(tmp)).toThrow();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

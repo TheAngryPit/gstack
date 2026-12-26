@@ -27,8 +27,19 @@
 # (bin/gstack-lock.sh).
 
 # Same-path and containment checks (bin/gstack-path-spelling.sh).
-. "$(dirname "${BASH_SOURCE[0]}")/gstack-path-spelling.sh" 2>/dev/null || true
-. "$(dirname "${BASH_SOURCE[0]}")/gstack-lock.sh" 2>/dev/null || gstack_lock_take() { echo "gstack: $(dirname "${BASH_SOURCE[0]}")/gstack-lock.sh is missing; reinstall with ./setup" >&2; return 2; }
+# Guard optional sources before calling `.`: in macOS bash 3.2 (and POSIX mode),
+# `.` is a special builtin whose missing-file error aborts a non-interactive
+# shell under `set -e` before `||` can run.
+_gstack_reg_dir="$(dirname "${BASH_SOURCE[0]}")"
+if [ -f "$_gstack_reg_dir/gstack-path-spelling.sh" ] && [ -r "$_gstack_reg_dir/gstack-path-spelling.sh" ]; then
+  . "$_gstack_reg_dir/gstack-path-spelling.sh" 2>/dev/null || true
+fi
+if [ -f "$_gstack_reg_dir/gstack-lock.sh" ] && [ -r "$_gstack_reg_dir/gstack-lock.sh" ]; then
+  . "$_gstack_reg_dir/gstack-lock.sh"
+else
+  gstack_lock_take() { echo "gstack: $(dirname "${BASH_SOURCE[0]}")/gstack-lock.sh is missing; reinstall with ./setup" >&2; return 2; }
+fi
+unset _gstack_reg_dir
 
 # gstack_install_move_hint SRC HOST — when HOST's runtime root ROOT is SRC (the
 # checkout) or contains it, `./setup --host HOST` would replace the checkout
@@ -443,9 +454,11 @@ gstack_disabled_normalize() {
 # disabled one. investigate's source is gone (GST-1717), and its old entries
 # are still removed. verify is now build-check (#4593): its old gstack-owned
 # entry would hide Claude Code's built-in /verify. cso's source is gone
-# (GST-3920), and its old entries are still removed. Same list as
+# (GST-3920), and its old entries are still removed. qa's and qa-only's source
+# is gone (GSTA-1738), and design-review's (GSTA-1745), and their old entries
+# are still removed. Same list as
 # RETIRED_SKILLS in scripts/discover-skills.ts (test/retired-skills.test.ts).
-GSTACK_RETIRED_SKILLS="investigate verify cso"
+GSTACK_RETIRED_SKILLS="investigate verify cso qa qa-only design-review"
 
 # GSTACK_RENAMED_SKILLS — old:new skill names. A user's disabled_skills entry
 # under an old name still turns off the skill's new name (#4593). Same map as
