@@ -19,7 +19,6 @@ function pings(config: string, set?: string): number {
   const [state, shim, log] = ['.gstack', 'shim', 'curl.log'].map(p => path.join(home, p)) as [string, string, string];
   for (const d of [state, shim]) fs.mkdirSync(d);
   fs.writeFileSync(path.join(shim, 'curl'), `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> "${log}"\ncase "$*" in *VERSION*) cat "${path.join(ROOT, 'VERSION')}" ;; esac\n`, { mode: 0o755 });
-  // Exercise the manual-origin version route without touching the checkout's remote.
   fs.writeFileSync(path.join(shim, 'git'), `#!/usr/bin/env bash
 if [ "\${3:-}" = config ] && [ "\${4:-}" = --get ] && [ "\${5:-}" = remote.origin.url ]; then
   printf '%s\\n' 'https://github.com/fixture/gstack.git'

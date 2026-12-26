@@ -288,7 +288,6 @@ if [ -z "${GSTACK_SUPABASE_URL:-}" ] && [ -f "$GSTACK_DIR/supabase/config.sh" ];
 fi
 _SUPA_URL="${GSTACK_SUPABASE_URL:-}"
 _SUPA_KEY="${GSTACK_SUPABASE_ANON_KEY:-}"
-# Only explicit anonymous or community telemetry enables a ping.
 if [ "${_gstack_cfg_batch_loaded:-0}" = "1" ]; then
   _TEL_TIER="${_gstack_cfg_b_telemetry:-}"
 else
