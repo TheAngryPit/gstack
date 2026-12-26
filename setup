@@ -4774,6 +4774,14 @@ create_codex_runtime_root() {
   if [ -d "$gstack_dir/hosts/codex" ]; then
     mkdir -p "$codex_gstack/hosts"
     _link_or_copy "$gstack_dir/hosts/codex" "$codex_gstack/hosts/codex"
+    if [ "$IS_WINDOWS" -eq 1 ]; then
+      local helper
+      mkdir -p "$codex_gstack/hosts/claude/hooks"
+      for helper in spawn-bin skill-route-hook skill-contract-stop-hook destructive-guard-hook; do
+        [ -f "$gstack_dir/hosts/claude/hooks/$helper.ts" ] || return 1
+        _link_or_copy "$gstack_dir/hosts/claude/hooks/$helper.ts" "$codex_gstack/hosts/claude/hooks/$helper.ts" || return 1
+      done
+    fi
   fi
   _link_runtime_dists "$gstack_dir" "$codex_gstack"
   _link_codex_skill_refs "$agents_dir" "$codex_gstack"
