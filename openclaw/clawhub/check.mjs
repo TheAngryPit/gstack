@@ -29,7 +29,16 @@ for (const [, name, path] of catalog.matchAll(/^- \[([a-z0-9-]+)\]\((workflows\/
 assert.equal(routes.size, readdirSync(join(root, base, 'workflows')).length);
 for (const name of ['review', 'plan-design-review', 'plan-eng-review', 'gstack-ship']) assert(routes.has(name), name);
 for (const name of ['captain', 'qa', 'qa-only', 'design-review']) assert(!routes.has(name), name);
-assert.match(read(base + '/workflows/gstack-review/sections/review-army.md'), /sessions_spawn/);
+const reviewDir = base + '/workflows/gstack-review/sections/';
+const army = read(reviewDir + 'review-army.md');
+assert.match(army, /sessions_spawn/);
+assert.match(army, /`cross-cutting.md` relative to this section/);
+assert(!army.includes('$GSTACK_ROOT/review/specialists/'));
+assert.equal(read(reviewDir + 'cross-cutting.md'), readFileSync(join(import.meta.dir, '../../review/specialists/cross-cutting.md'), 'utf8'));
+const autoplan = read(base + '/workflows/gstack-autoplan/SKILL.md');
+assert.match(autoplan, /sessions_spawn/);
+assert.match(autoplan, /gstack-autoplan next --no-outside/);
+assert.doesNotMatch(autoplan, /gstack-autoplan run|DRIVER\.md|ExitPlanMode/);
 const ship = read(base + '/workflows/gstack-ship/SKILL.md');
 assert.equal(read(base + '/second-look.md'), readFileSync(join(import.meta.dir, '../../review/second-look.md'), 'utf8'));
 for (const name of ['review', 'ship', 'codex', 'land-and-deploy']) {
