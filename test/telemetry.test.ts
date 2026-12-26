@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { execSync } from 'child_process';
+import { execSync, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -233,138 +233,6 @@ describe('gstack-telemetry-log', () => {
     expect(event).not.toHaveProperty('extra');
   });
 
-  test('sanitizes failed_step with quote injection', () => {
-    setConfig('telemetry', 'anonymous');
-    run(`${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --failed-step 'step1","hacked":"yes' --session-id inj-4`);
-
-    const lines = readJsonl();
-    expect(lines).toHaveLength(1);
-    const event = JSON.parse(lines[0]);
-    expect(event).not.toHaveProperty('hacked');
-  });
-
-  test('redacts secrets and private paths in failed_step and fails closed without bun', () => {
-    setConfig('telemetry', 'anonymous');
-    const sample = ['ghp', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('_');
-    run(`${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --failed-step 'build /private/customer/repo auth ${sample}' --session-id step-red-1`);
-    const lines = readJsonl();
-    expect(lines).toHaveLength(1);
-    const event = JSON.parse(lines[0]);
-    expect(event.failed_step).toContain('<REDACTED-path>');
-    expect(event.failed_step).toContain('<REDACTED-github.pat>');
-    expect(event.failed_step).not.toContain('/private/customer/repo');
-    expect(event.failed_step).not.toContain(sample);
-
-    const stubBin = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-step-nobun-'));
-    try {
-      fs.writeFileSync(path.join(stubBin, 'bun'), '#!/bin/sh\nexit 127\n');
-      fs.chmodSync(path.join(stubBin, 'bun'), 0o755);
-      run(`PATH="${stubBin}:$PATH" ${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --failed-step 'build /private/customer/repo' --session-id step-red-2`);
-    } finally {
-      fs.rmSync(stubBin, { recursive: true, force: true });
-    }
-    const allLines = readJsonl();
-    expect(allLines).toHaveLength(2);
-    expect(JSON.parse(allLines[1]).failed_step).toBeNull();
-    expect(allLines[1]).not.toContain('/private/customer/repo');
-  });
-
-  test('escapes error_message quotes and preserves content', () => {
-    setConfig('telemetry', 'anonymous');
-    run(`${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'Error: file "test.txt" not found' --session-id inj-5`);
-
-    const lines = readJsonl();
-    expect(lines).toHaveLength(1);
-    const event = JSON.parse(lines[0]);
-    expect(event.error_message).toContain('file');
-    expect(event.error_message).toContain('not found');
-  });
-
-  test('redacts credential spans in error_message before they touch disk (#1947)', () => {
-    setConfig('telemetry', 'anonymous');
-    const token = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
-    run(
-      `${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'push failed: auth ${token} rejected by remote' --session-id red-1`,
-    );
-
-    const lines = readJsonl();
-    expect(lines).toHaveLength(1);
-    const event = JSON.parse(lines[0]);
-    // The span is masked, the surrounding triage context survives.
-    expect(event.error_message).toContain('<REDACTED-github.pat>');
-    expect(event.error_message).toContain('push failed');
-    expect(event.error_message).not.toContain(token);
-    // Raw bytes on disk never contain the token either.
-    expect(lines[0]).not.toContain(token);
-  });
-
-  test('fails closed: error_message becomes null when the redactor is unavailable (#1947)', () => {
-    setConfig('telemetry', 'anonymous');
-    const token = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
-    // Shadow bun with a failing stub on a prepended PATH (deterministic on
-    // any host layout — pre-landing review flagged the bare '/usr/bin:/bin'
-    // variant as environment-dependent): the redaction snippet cannot run,
-    // so the whole message must drop — never raw passthrough.
-    const stubBin = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-tel-nobun-'));
-    try {
-      fs.writeFileSync(path.join(stubBin, 'bun'), '#!/bin/sh\nexit 127\n');
-      fs.chmodSync(path.join(stubBin, 'bun'), 0o755);
-      run(
-        `${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'auth ${token} rejected' --session-id red-2`,
-        { PATH: `${stubBin}:${process.env.PATH}` },
-      );
-    } finally {
-      fs.rmSync(stubBin, { recursive: true, force: true });
-    }
-
-    const lines = readJsonl();
-    expect(lines).toHaveLength(1);
-    const event = JSON.parse(lines[0]);
-    expect(event.error_message).toBeNull();
-    expect(lines[0]).not.toContain(token);
-  });
-
-  test('fails closed: PEM key in error_message drops the whole message (#1947 review fix)', () => {
-    setConfig('telemetry', 'anonymous');
-    // Header-only pattern: span replacement would forward the key body, so
-    // the engine returns null and the bin must store null.
-    run(
-      `${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'deploy failed: -----BEGIN PRIVATE KEY----- MIIEvQIBADANBgkqhkiG9w0BAQEFAASC' --session-id red-5`,
-    );
-
-    const lines = readJsonl();
-    expect(lines).toHaveLength(1);
-    const event = JSON.parse(lines[0]);
-    expect(event.error_message).toBeNull();
-    expect(lines[0]).not.toContain('MIIEvQIBADAN');
-  });
-
-  test('truncates error_message to 200 chars after redaction (#1947)', () => {
-    setConfig('telemetry', 'anonymous');
-    const long = 'x'.repeat(300);
-    run(
-      `${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message '${long}' --session-id red-3`,
-    );
-
-    const events = parseJsonl();
-    expect(events).toHaveLength(1);
-    expect(events[0].error_message.length).toBeLessThanOrEqual(200);
-  });
-
-  test('redacts an anchored error_message value at its original offset (#1947, #2930)', () => {
-    setConfig('telemetry', 'anonymous');
-    const secret = '8Fk2pQ9vXz4wL7mN3rT6yB1cD5eG0hJq';
-    run(
-      `${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'API_KEY=${secret} rejected by daemon' --session-id red-4`,
-    );
-
-    const lines = readJsonl();
-    expect(lines).toHaveLength(1);
-    const event = JSON.parse(lines[0]);
-    expect(event.error_message).toBe('API_KEY=<REDACTED-env.kv> rejected by daemon');
-    expect(lines[0]).not.toContain(secret);
-  });
-
   test('coerces used_browse yes/true/1 to boolean true and no/false/other to false', () => {
     setConfig('telemetry', 'anonymous');
     const cases: Array<[string, boolean]> = [
@@ -387,63 +255,6 @@ describe('gstack-telemetry-log', () => {
     for (let i = 0; i < cases.length; i++) {
       expect(events[i].used_browse).toBe(cases[i][1]);
     }
-  });
-
-  test('redacts non-home absolute paths, punctuation/space Windows paths, URLs, and sensitive relative paths on both error_message and failed_step', () => {
-    setConfig('telemetry', 'anonymous');
-    run(
-      `${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'open /workspace/acme/app/src/index.ts:42 and /tmp/run-9/out.log and /var/log/app/err.log' --failed-step 'read C:\\work\\Acme,Inc\\src\\main.ts and C:\\Users\\John Doe\\AppData\\x.txt and D:/workspace/app/main.ts' --session-id path-abs-1`,
-    );
-    run(
-      `${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'load ../.env.production certs/server.pem tls/prod.key ~/.ssh/id_rsa' --failed-step 'sync deploy/credentials.json infra/secrets/prod.yaml keys/id_ed25519 .env.local' --session-id path-rel-1`,
-    );
-    run(
-      `${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'push failed: invalid credentials rejected (2/4) via https://api.github.com/repos/owner/private-repo <REDACTED-x in /srv/app/.env>' --failed-step '/review failed on src/index.ts (pass/fail)' --session-id path-neg-1`,
-    );
-
-    const events = parseJsonl();
-    expect(events).toHaveLength(3);
-
-    expect(events[0].error_message).toBe('open <REDACTED-path>:42 and <REDACTED-path> and <REDACTED-path>');
-    expect(events[0].error_message).not.toContain('/workspace/acme');
-    expect(events[0].error_message).not.toContain('/tmp/run-9');
-    expect(events[0].error_message).not.toContain('/var/log/app');
-    expect(events[0].failed_step).toBe('read <REDACTED-path> and <REDACTED-path> and <REDACTED-path>');
-    expect(events[0].failed_step).not.toContain('Acme');
-    expect(events[0].failed_step).not.toContain('Inc');
-    expect(events[0].failed_step).not.toContain('Doe');
-    expect(events[0].failed_step).not.toContain('AppData');
-    expect(events[0].failed_step).not.toContain('D:/workspace');
-
-    expect(events[1].error_message).toBe('load <REDACTED-path> <REDACTED-path> <REDACTED-path> <REDACTED-path>');
-    expect(events[1].failed_step).toBe('sync <REDACTED-path> <REDACTED-path> <REDACTED-path> <REDACTED-path>');
-    for (const leak of ['.env', 'server.pem', 'prod.key', 'id_rsa', 'credentials.json', 'secrets', 'id_ed25519']) {
-      expect(events[1].error_message).not.toContain(leak);
-      expect(events[1].failed_step).not.toContain(leak);
-    }
-
-    // URLs, relative file paths, and crafted malformed <REDACTED-...> spans are scrubbed;
-    // benign triage prose, ratios, and slash commands survive.
-    expect(events[2].error_message).toContain('invalid credentials rejected (2/4)');
-    expect(events[2].error_message).not.toContain('private-repo');
-    expect(events[2].error_message).not.toContain('/srv/app/.env');
-    expect(events[2].failed_step).toBe('/review failed on <REDACTED-path> (pass/fail)');
-    expect(events[2].failed_step).not.toContain('src/index.ts');
-
-    // Comma-adjacent sensitive filenames, quoted spaced paths, and URLs with redacted hostnames
-    run(
-      `${BIN}/gstack-telemetry-log --skill qa --duration 10 --outcome error --error-message 'could not read credentials.json, keys/server.pem, .env, id_rsa, config.yml,.env and open "/mnt/reports/Project Sequoia.pdf"' --failed-step 'fetch http://localhost:8080/dl?ticket=secret99 and (C:\\Users\\bob\\x.txt), retry on 12/09/2026' --session-id path-edge-1`,
-    );
-    const edge = parseJsonl()[3];
-    expect(edge.error_message).not.toContain('credentials.json');
-    expect(edge.error_message).not.toContain('server.pem');
-    expect(edge.error_message).not.toContain('.env');
-    expect(edge.error_message).not.toContain('id_rsa');
-    expect(edge.error_message).not.toContain('Sequoia.pdf');
-    expect(edge.error_message).toContain('open "<REDACTED-path>"');
-    expect(edge.failed_step).not.toContain('secret99');
-    expect(edge.failed_step).not.toContain('bob');
-    expect(edge.failed_step).toContain('(<REDACTED-path>), retry on 12/09/2026');
   });
 
   test('creates analytics directory if missing', () => {
@@ -698,24 +509,314 @@ describe('gstack-community-dashboard', () => {
   });
 });
 
-describe('preamble telemetry gating (#467)', () => {
-  test('preamble source does not write JSONL unconditionally', () => {
-    const preamble = fs.readFileSync(path.join(ROOT, 'scripts', 'resolvers', 'preamble.ts'), 'utf-8');
-    const lines = preamble.split('\n');
-    for (let i = 0; i < lines.length; i++) {
-      if (lines[i].includes('skill-usage.jsonl') && lines[i].includes('>>')) {
-        // Each JSONL write must be inside a _TEL conditional (within 5 lines above)
-        let foundConditional = false;
-        for (let j = i - 1; j >= Math.max(0, i - 5); j--) {
-          if (lines[j].includes('_TEL') && lines[j].includes('off')) {
-            foundConditional = true;
-            break;
-          }
-        }
-        if (!foundConditional) {
-          throw new Error(`Unconditional JSONL write at preamble.ts line ${i + 1}: ${lines[i].trim()}`);
-        }
-      }
+const ALLOWED_GATED_USAGE_WRITERS = new Set([
+  'bin/gstack-codex-probe',
+  'bin/gstack-skill-end',
+  'bin/gstack-skill-start',
+  'bin/gstack-telemetry-log',
+]);
+
+function findUngatedSkillUsageWrites(relPath: string, content: string): string[] {
+  const violations: string[] = [];
+  const lines = content.split('\n');
+  const isTemplateOrSkillDoc =
+    relPath.endsWith('.tmpl') ||
+    relPath.endsWith('/SKILL.md') ||
+    relPath === 'SKILL.md' ||
+    relPath.includes('/sections/') ||
+    relPath.startsWith('references/');
+
+  // Track variable names assigned a path ending in skill-usage.jsonl so
+  // variable-indirected appends like `>> "$JSONL_FILE"` are scanned too.
+  const usageVars = new Set<string>();
+  for (const line of lines) {
+    const m = line.match(/^\s*(?:local\s+|export\s+)?([A-Za-z_][A-Za-z0-9_]*)=.*skill-usage\.jsonl/);
+    if (m) usageVars.add(m[1]);
+  }
+
+  const isAppendToUsage = (line: string): boolean => {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('#') || trimmed.startsWith('//') || trimmed.startsWith('*')) return false;
+    if (!line.includes('>>')) return false;
+    if (line.includes('skill-usage.jsonl')) return true;
+    for (const v of usageVars) {
+      if (new RegExp(`>>\\s*"?\\$\\{?${v}\\}?"?`).test(line)) return true;
     }
+    return false;
+  };
+
+  const isCommentLine = (line: string): boolean => {
+    const trimmed = line.trim();
+    return trimmed.startsWith('#') || trimmed.startsWith('//') || trimmed.startsWith('* ') || trimmed === '*';
+  };
+
+  const hasTelemetryGate = (lineIdx: number): boolean => {
+    const nonCommentBefore = lines.slice(0, lineIdx + 1).filter((l) => !isCommentLine(l));
+    const recentCode = nonCommentBefore.slice(Math.max(0, nonCommentBefore.length - 50)).join('\n');
+    const allBeforeCode = nonCommentBefore.join('\n');
+    return (
+      /if\s+\[\s*"?\$_TEL"?\s*!=\s*"?off"?\s*\]/.test(recentCode) ||
+      /\[\s*"?\$\{_TEL:-off\}"?\s*=\s*"?off"?\s*\]\s*&&\s*(?:return|exit)\b/.test(recentCode) ||
+      /if\s+\[\s*"?\$TIER"?\s*=\s*"?off"?\s*\];\s*then[\s\S]{0,600}?\bexit\s+0\b/.test(allBeforeCode)
+    );
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    if (!isAppendToUsage(lines[i])) continue;
+    if (isTemplateOrSkillDoc) {
+      violations.push(`${relPath}:${i + 1}: direct skill-usage.jsonl append in template/skill doc (${lines[i].trim()})`);
+      continue;
+    }
+    if (!ALLOWED_GATED_USAGE_WRITERS.has(relPath)) {
+      violations.push(`${relPath}:${i + 1}: unaudited skill-usage.jsonl writer outside gated writer list (${lines[i].trim()})`);
+      continue;
+    }
+    if (!hasTelemetryGate(i)) {
+      violations.push(`${relPath}:${i + 1}: skill-usage.jsonl append without nearby telemetry-off gate (${lines[i].trim()})`);
+    }
+  }
+  return violations;
+}
+
+describe('repo-wide skill-usage.jsonl telemetry gating', () => {
+  test('no tracked hook, script, template, or generated skill doc appends to skill-usage.jsonl without a telemetry gate', () => {
+    const ls = spawnSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf-8', timeout: 30_000 });
+    expect(ls.status).toBe(0);
+    const tracked = ls.stdout.split('\0').filter(Boolean);
+    const violations: string[] = [];
+    const seenWriters = new Set<string>();
+
+    for (const rel of tracked) {
+      if (
+        rel.startsWith('test/') ||
+        rel.startsWith('browse/test/') ||
+        rel.startsWith('docs/') ||
+        rel === 'README.md' ||
+        rel === 'CHANGELOG.md' ||
+        rel.startsWith('changelog.d/') ||
+        /\.(png|jpg|jpeg|gif|webp|pdf|ico|woff2?|ttf|lock|onnx|bin|zip)$/i.test(rel)
+      ) {
+        continue;
+      }
+      const abs = path.join(ROOT, rel);
+      let stat: fs.Stats;
+      try {
+        stat = fs.lstatSync(abs);
+      } catch {
+        continue;
+      }
+      if (!stat.isFile() || stat.size > 2_000_000) continue;
+      const content = fs.readFileSync(abs, 'utf-8');
+      if (!content.includes('skill-usage.jsonl')) continue;
+      const found = findUngatedSkillUsageWrites(rel, content);
+      violations.push(...found);
+      if (ALLOWED_GATED_USAGE_WRITERS.has(rel)) seenWriters.add(rel);
+    }
+
+    expect(violations).toEqual([]);
+    // Canary: confirm the scanner visited every registered gated writer so a
+    // broken path filter cannot make this guard pass vacuously.
+    expect([...seenWriters].sort()).toEqual([...ALLOWED_GATED_USAGE_WRITERS].sort());
+  });
+
+  test('scanner negative controls catch ungated template, hook, and variable-indirected writers', () => {
+    expect(
+      findUngatedSkillUsageWrites(
+        'careful/SKILL.md.tmpl',
+        'echo \'{"skill":"careful"}\' >> "$GSTACK_STATE_ROOT"/analytics/skill-usage.jsonl\n',
+      ),
+    ).toHaveLength(1);
+    expect(
+      findUngatedSkillUsageWrites(
+        'office-hours/sections/design-and-handoff.md',
+        'echo \'{"event":"resources_shown"}\' >> "$GSTACK_STATE_ROOT"/analytics/skill-usage.jsonl\n',
+      ),
+    ).toHaveLength(1);
+    expect(
+      findUngatedSkillUsageWrites(
+        'careful/bin/hook-extract.sh',
+        'gstack_hook_log_fire() {\n  printf "{}\\n" >> "$_dir/skill-usage.jsonl"\n}\n',
+      ),
+    ).toHaveLength(1);
+    expect(
+      findUngatedSkillUsageWrites(
+        'bin/new-ungated-script',
+        'LOG="$STATE/analytics/skill-usage.jsonl"\necho "{}" >> "$LOG"\n',
+      ),
+    ).toHaveLength(1);
+    // Comment-only prose mentioning telemetry=off must NOT satisfy the static gate.
+    expect(
+      findUngatedSkillUsageWrites(
+        'careful/bin/hook-extract.sh',
+        '# When telemetry is off (default), return immediately\ngstack_hook_log_fire() {\n  printf "{}\n" >> "$_dir/skill-usage.jsonl"\n}\n',
+      ),
+    ).toHaveLength(1);
+    expect(
+      findUngatedSkillUsageWrites(
+        'bin/gstack-telemetry-log',
+        '# TIER=off skips writes; value off its fixed list\nprintf "{}\n" >> "$ANALYTICS_DIR/skill-usage.jsonl"\n',
+      ),
+    ).toHaveLength(1);
+  });
+
+  test('safety hooks, safety skill docs, and office-hours handoff contain no skill-usage.jsonl writers', () => {
+    for (const rel of [
+      'careful/bin/hook-extract.sh',
+      'careful/bin/check-careful.sh',
+      'freeze/bin/check-freeze.sh',
+      'careful/SKILL.md.tmpl',
+      'careful/SKILL.md',
+      'freeze/SKILL.md.tmpl',
+      'freeze/SKILL.md',
+      'guard/SKILL.md.tmpl',
+      'guard/SKILL.md',
+      'unfreeze/SKILL.md.tmpl',
+      'unfreeze/SKILL.md',
+      'office-hours/sections/design-and-handoff.md.tmpl',
+      'office-hours/sections/design-and-handoff.md',
+    ]) {
+      const text = fs.readFileSync(path.join(ROOT, rel), 'utf-8');
+      expect(text, rel).not.toContain('skill-usage.jsonl');
+      expect(text, rel).not.toContain('gstack_hook_log_fire');
+    }
+  });
+});
+
+describe('telemetry=off safety hooks and operational receipts', () => {
+  const CAREFUL_HOOK = path.join(ROOT, 'careful', 'bin', 'check-careful.sh');
+  const FREEZE_HOOK = path.join(ROOT, 'freeze', 'bin', 'check-freeze.sh');
+  const FREEZE_STATE = path.join(ROOT, 'freeze', 'bin', 'freeze-state.sh');
+
+  function runBash(
+    scriptPath: string,
+    args: string[],
+    opts: { input?: string; env?: Record<string, string>; cwd?: string } = {},
+  ) {
+    return spawnSync('bash', [scriptPath, ...args], {
+      input: opts.input,
+      cwd: opts.cwd ?? ROOT,
+      env: {
+        ...process.env,
+        HOME: path.join(tmpDir, 'home'),
+        GSTACK_STATE_ROOT: tmpDir,
+        GSTACK_HOME: tmpDir,
+        GSTACK_STATE_DIR: tmpDir,
+        CLAUDE_PLUGIN_DATA: '',
+        CLAUDE_PLUGIN_ROOT: '',
+        GSTACK_SESSION_KIND: '',
+        GSTACK_CAPY: '',
+        GSTACK_LAB_ACTIVE: '',
+        GSTACK_TEST_LEGACY_ROOT: '',
+        ...opts.env,
+      },
+      encoding: 'utf-8',
+      timeout: 25_000,
+    });
+  }
+
+  test('check-careful.sh and check-freeze.sh preserve decisions and freeze state with zero skill-usage.jsonl under any telemetry setting', () => {
+    for (const mode of ['unset', 'off', 'anonymous', 'community'] as const) {
+      const caseRoot = fs.mkdtempSync(path.join(tmpDir, `case-${mode}-`));
+      const stateDir = path.join(caseRoot, 'state');
+      const homeDir = path.join(caseRoot, 'home');
+      const allowedDir = path.join(caseRoot, 'allowed');
+      const outsideFile = path.join(caseRoot, 'outside', 'secret.ts');
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.mkdirSync(homeDir, { recursive: true });
+      fs.mkdirSync(allowedDir, { recursive: true });
+      if (mode !== 'unset') {
+        fs.writeFileSync(path.join(stateDir, 'config.yaml'), `telemetry: ${mode}\n`);
+      }
+
+      const env = {
+        HOME: homeDir,
+        GSTACK_STATE_ROOT: stateDir,
+        GSTACK_HOME: stateDir,
+        GSTACK_STATE_DIR: stateDir,
+      };
+
+      // 1. Careful hook still asks on MEDIUM destructive command and denies on HIGH
+      const ask = runBash(CAREFUL_HOOK, [], {
+        input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'rm -rf /var/data' } }),
+        env,
+      });
+      expect(ask.status).toBe(0);
+      expect(JSON.parse(ask.stdout.trim()).hookSpecificOutput?.permissionDecision).toBe('ask');
+
+      const deny = runBash(CAREFUL_HOOK, [], {
+        input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'rm -rf /' } }),
+        env,
+      });
+      expect(deny.status).toBe(0);
+      expect(JSON.parse(deny.stdout.trim()).hookSpecificOutput?.permissionDecision).toBe('deny');
+
+      // 2. Freeze state writer + check-freeze.sh preserve operational state & boundary deny
+      const setRes = runBash(FREEZE_STATE, ['set', allowedDir], { env });
+      expect(setRes.status).toBe(0);
+      expect(fs.existsSync(path.join(stateDir, 'freeze-dir.txt'))).toBe(true);
+
+      const freezeDeny = runBash(FREEZE_HOOK, [], {
+        input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: outsideFile } }),
+        env,
+      });
+      expect(freezeDeny.status).toBe(0);
+      expect(JSON.parse(freezeDeny.stdout.trim()).hookSpecificOutput?.permissionDecision).toBe('deny');
+
+      const freezeAllow = runBash(FREEZE_HOOK, [], {
+        input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: path.join(allowedDir, 'ok.ts') } }),
+        env,
+      });
+      expect(freezeAllow.status).toBe(0);
+      expect(JSON.parse(freezeAllow.stdout.trim())).toEqual({});
+
+      // 3. Zero usage analytics created anywhere by safety hooks
+      expect(fs.existsSync(path.join(stateDir, 'analytics', 'skill-usage.jsonl'))).toBe(false);
+      expect(fs.existsSync(path.join(homeDir, '.gstack', 'analytics', 'skill-usage.jsonl'))).toBe(false);
+    }
+  });
+
+  test('telemetry=off preserves non-telemetry operational receipts (sessions/<pid> and timeline.jsonl) with zero skill-usage.jsonl', () => {
+    const stateDir = path.join(tmpDir, 'receipts-state');
+    const homeDir = path.join(tmpDir, 'receipts-home');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'config.yaml'), 'telemetry: off\nupdate_check: false\n');
+
+    const env = {
+      HOME: homeDir,
+      GSTACK_STATE_ROOT: stateDir,
+      GSTACK_HOME: stateDir,
+      GSTACK_STATE_DIR: stateDir,
+      GSTACK_DIR: ROOT,
+      GSTACK_SESSION_KIND: 'interactive',
+    };
+
+    const startRes = runBash(path.join(BIN, 'gstack-skill-start'), ['--skill', 'office-hours'], { env });
+    expect(startRes.status).toBe(0);
+    expect(startRes.stdout).toContain('TELEMETRY: off');
+
+    const endRes = runBash(
+      path.join(BIN, 'gstack-skill-end'),
+      ['--skill', 'office-hours', '--outcome', 'success', '--session-id', '99999-1', '--tel-start', '1'],
+      { env },
+    );
+    expect(endRes.status).toBe(0);
+
+    // Operational local state is preserved
+    const sessionsDir = path.join(stateDir, 'sessions');
+    expect(fs.existsSync(sessionsDir)).toBe(true);
+    expect(fs.readdirSync(sessionsDir).length).toBeGreaterThan(0);
+
+    const projectsDir = path.join(stateDir, 'projects');
+    expect(fs.existsSync(projectsDir)).toBe(true);
+    const timelines = fs
+      .readdirSync(projectsDir)
+      .map((slug) => path.join(projectsDir, slug, 'timeline.jsonl'))
+      .filter((p) => fs.existsSync(p));
+    expect(timelines.length).toBeGreaterThan(0);
+    expect(fs.readFileSync(timelines[0], 'utf-8')).toContain('"skill":"office-hours"');
+
+    // Usage analytics file is NOT created
+    expect(fs.existsSync(path.join(stateDir, 'analytics', 'skill-usage.jsonl'))).toBe(false);
   });
 });

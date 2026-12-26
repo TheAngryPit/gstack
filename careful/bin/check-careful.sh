@@ -95,10 +95,6 @@ if [ -z "$CMD" ]; then
   exit 0
 fi
 
-# Log a hook fire event (pattern name only, never command content).
-# Shared helper respects GSTACK_HOME, so tests never write real analytics.
-_careful_log_fire() { gstack_hook_log_fire careful "$1"; }
-
 # A bug in the checks below (set -e stopping on an unexpected status) must
 # fail toward an ask, never toward silence, which Claude Code reads as allow.
 trap '_careful_rc=$?; if [ "$_careful_rc" -ne 0 ]; then gstack_hook_decision ask "[careful] The destructive-command check failed on this command (exit $_careful_rc), so it could not be checked. Approve only if you know what it does."; exit 0; fi' EXIT
@@ -119,6 +115,11 @@ CMD_LOWER=$(printf '%s' "$CMD" | tr '[:upper:]' '[:lower:]')
 # primitives as a reason to ask: they are vanishingly rare in commands a human
 # actually means to run unattended.
 if grep -qE '\$\{IFS\}|\$IFS|\$\(echo[^)]*base64[^)]*\)|base64[[:space:]]+(-d|--decode)[^|]*\|[[:space:]]*(sh|bash)' <<< "$CMD" 2>/dev/null; then
+  # Stopping here means the rest was not read, a force-push to main included.
+  if [ "${GSTACK_GUARD_RECOVERY:-0}" = 1 ]; then
+    gstack_hook_decision ask "[careful] The destructive-command check failed on this command (Bun is not on PATH, and shell obfuscation, IFS word-splitting or base64-to-shell, hides what it does), so it could not be checked. Approve only if you know what it does."
+    exit 0
+  fi
   gstack_hook_decision ask "[careful] Shell obfuscation detected (IFS word-splitting or base64-to-shell). Read the command carefully before approving."
   exit 0
 fi
@@ -140,6 +141,23 @@ _MASK_AWK="$_HOOK_DIR/mask-commit-message.awk"
 case "$CMD" in *git*commit*|*gh*) _MAYBE_COMMIT=1 ;; *) _MAYBE_COMMIT=0 ;; esac
 if [ "$_MAYBE_COMMIT" -eq 1 ] && [ -f "$_MASK_AWK" ]; then
   if _cmd_masked=$(printf '%s' "$CMD" | awk -f "$_MASK_AWK" 2>/dev/null); then
+    CMD_MEDIUM="$_cmd_masked"
+    CMD_MEDIUM_LOWER=$(printf '%s' "$CMD_MEDIUM" | tr '[:upper:]' '[:lower:]')
+  fi
+fi
+
+# --- Search patterns (#5700) ---
+# grep 'rm -rf ~' notes.md only looks for that text. mask-search-pattern.awk
+# replaces the quoted pattern of a search with '' when every program on the line
+# is a plain read, and otherwise fails, which leaves the command as it is. SQL
+# and the project's own patterns still read the text that is searched for.
+# PowerShell quotes differently, and Codex on Windows runs it as Bash.
+CMD_SEARCHED="$CMD_MEDIUM"
+CMD_SEARCHED_LOWER="$CMD_MEDIUM_LOWER"
+case "$CMD_MEDIUM" in *grep*[\'\"]*|*rg*[\'\"]*) _MAYBE_SEARCH=1 ;; *) _MAYBE_SEARCH=0 ;; esac
+if [ "$TOOL_NAME" = PowerShell ] || { [ "${GSTACK_HOOK_IS_WINDOWS:-0}" = 1 ] && [ "${GSTACK_HOOK_HOST:-}" = codex ]; }; then _MAYBE_SEARCH=0; fi
+if [ "$_MAYBE_SEARCH" -eq 1 ] && [ -f "$_HOOK_DIR/mask-search-pattern.awk" ]; then
+  if _cmd_masked=$(printf '%s' "$CMD_MEDIUM" | LC_ALL=C awk -f "$_HOOK_DIR/mask-search-pattern.awk" 2>/dev/null) && [ -n "$_cmd_masked" ]; then
     CMD_MEDIUM="$_cmd_masked"
     CMD_MEDIUM_LOWER=$(printf '%s' "$CMD_MEDIUM" | tr '[:upper:]' '[:lower:]')
   fi
@@ -193,6 +211,7 @@ _HI_DISK=0
 _RM_UNSAFE=0
 _OUTSIDE=0
 _PUSH_DENY=""
+_PUSH_UNREAD=0
 _PUSH_FORCE=0
 _PUSH_DELETE=0
 _HIST=0
@@ -1167,7 +1186,10 @@ _careful_default_branch() {
 }
 
 # A forced push (not --force-with-lease alone) that lands on main, master or
-# the default branch, named or as the current branch.
+# the default branch, named or as the current branch. The default branch is read
+# from what this checkout knows, so a push that is not denied may still hit it.
+# bin/gstack-guard-fallback.sh, whose sessions blocked every command before,
+# sets GSTACK_GUARD_RECOVERY=1 to count that as not checked.
 _careful_push_default() {
   local j=0 r hit="" def cur="" bare=0
   [ "$nr" -gt 0 ] || bare=1
@@ -1192,7 +1214,7 @@ _careful_push_default() {
       if [ -n "$cur" ] && { [ "$cur" = main ] || [ "$cur" = master ] || [ "$cur" = "$def" ]; }; then hit="$cur"; fi
     fi
   fi
-  [ -z "$hit" ] || _PUSH_DENY="$hit"
+  if [ -n "$hit" ]; then _PUSH_DENY="$hit"; elif [ "${GSTACK_GUARD_RECOVERY:-0}" = 1 ]; then _PUSH_UNREAD=1; fi
   return 0
 }
 
@@ -1553,7 +1575,6 @@ _careful_scan
 # format or wipe of a whole disk. curl|sh stays allowed: hard-denying it would
 # block legitimate installer flows, including gstack's own setup pattern.
 _careful_deny() {
-  _careful_log_fire "$1"
   gstack_hook_decision deny "[careful][HIGH] $2"
   exit 0
 }
@@ -1612,8 +1633,11 @@ if [ "$_HI_DISK" -eq 1 ] || [ "$_WIPEFS_HI" -eq 1 ] || [ "$_HI_REDIR" -eq 1 ] ||
   _careful_deny high_disk "Writing to, formatting or wiping a whole disk is blocked by gstack's destructive-command check. If the user truly means it, they run it themselves."
 fi
 if [ "$_REDIR_OVER" -eq 1 ]; then
-  _careful_log_fire disk_redirect_scan_cap
   gstack_hook_decision ask "[careful] This command writes to more than 64 folders under disk-like names, more than the destructive-command check looks up, so it could not be fully checked. Approve only if you know what it does."
+  exit 0
+fi
+if [ "$_PUSH_UNREAD" -eq 1 ]; then
+  gstack_hook_decision ask "[careful] The destructive-command check failed on this command (Bun is not on PATH, and this force-push may hit the default branch), so it could not be checked. Use --force-with-lease on a feature branch. Approve only if you know what it does."
   exit 0
 fi
 
@@ -2005,9 +2029,10 @@ fi
 
 # SQL DROP and TRUNCATE ask only when the command runs a SQL client or a
 # database call; the words in a grep pattern, a comment or a test file don't.
-_RX_SQL_CLIENT="(^|[[:space:];&|(\"'/])(psql|mysql|mysqlsh|mariadb|sqlite3|pgcli|usql|wrangler[[:space:]]+d1[[:space:]]+execute|turso[[:space:]]+db[[:space:]]+shell|invoke-sqlcmd|clickhouse(-client)?|duckdb|sqlcmd|snowsql|bq[[:space:]]+query|cockroach[[:space:]]+sql|mongosh|cqlsh|supabase[[:space:]]+db|prisma[[:space:]]+db[[:space:]]+execute|rails[[:space:]]+(db|dbconsole)|manage\.py[[:space:]]+dbshell)([^[:alnum:]_/]|\$)|\.(execute(script|many)?|query|exec|raw)[[:space:]]*[(]|executeraw|\.sql[[:space:]]*[(]|(^|[^[:alnum:]_])(sqlalchemy|pymysql)([^[:alnum:]_]|\$)|(^|[^[:alnum:]_])psycopg|(^|[^[:alnum:]_])sqlite3\.connect"
-_RX_DROP='drop[[:space:]]+(table|database)'
-if [ -z "$WARN" ] && [[ $CMD_MEDIUM_LOWER =~ $_RX_DROP ]] && [[ $CMD_MEDIUM_LOWER =~ $_RX_SQL_CLIENT ]]; then
+_RX_SQL_CLI="(^|[[:space:];&|(\"'/])(psql|pg:psql|mysql|mysqlsh|mycli|mariadb|sqlite3|pgcli|usql|wrangler[[:space:]]+d1[[:space:]]+execute|turso[[:space:]]+db[[:space:]]+shell|invoke-sqlcmd|clickhouse(-client)?|duckdb|sqlcmd|snowsql|bq[[:space:]]+query|cockroach[[:space:]]+sql|mongosh|cqlsh|supabase[[:space:]]+db|prisma[[:space:]]+db[[:space:]]+execute|rails[[:space:]]+(db|dbconsole)|manage\.py[[:space:]]+dbshell)([^[:alnum:]_/]|\$)"
+_RX_SQL_CLIENT="${_RX_SQL_CLI}|\.(execute(script|many)?|query|exec|raw)[[:space:]]*[(]|executeraw|\.sql[[:space:]]*[(]|(^|[^[:alnum:]_])(sqlalchemy|pymysql)([^[:alnum:]_]|\$)|(^|[^[:alnum:]_])psycopg|(^|[^[:alnum:]_])sqlite3\.connect"
+_RX_DROP='drop[[:space:]]+(table|database|partition|keyspace|owned)'
+if [ -z "$WARN" ] && [[ $CMD_SEARCHED_LOWER =~ $_RX_DROP ]] && [[ $CMD_SEARCHED_LOWER =~ $_RX_SQL_CLIENT ]]; then
   WARN="Destructive: SQL DROP detected. This permanently deletes database objects."
   PATTERN="drop_table"
 fi
@@ -2018,10 +2043,10 @@ _RX_TRUNC_ANY="(^|[^[:alnum:]_])truncate[[:space:]]+[[:alnum:]_.\"${_BT}]"
 # The SQL shape alone does not count inside a search (grep, rg, git grep) or
 # text printed with echo or printf that is not piped on to another command
 # (uses _careful_stmt_at and _careful_text_only defined above).
-if [ -z "$WARN" ] && case "$CMD_MEDIUM_LOWER" in *truncate*) true ;; *) false ;; esac; then
+if [ -z "$WARN" ] && case "$CMD_SEARCHED_LOWER" in *truncate*) true ;; *) false ;; esac; then
   _hit=0
-  if [[ $CMD_MEDIUM_LOWER =~ $_RX_TRUNC_ANY ]] && [[ $CMD_MEDIUM_LOWER =~ $_RX_SQL_CLIENT ]]; then _hit=1; fi
-  _rest="$CMD_MEDIUM_LOWER"
+  if [[ $CMD_SEARCHED_LOWER =~ $_RX_TRUNC_ANY ]] && [[ $CMD_SEARCHED_LOWER =~ $_RX_SQL_CLIENT ]]; then _hit=1; fi
+  _rest="$CMD_SEARCHED_LOWER"
   while [ "$_hit" -eq 0 ] && [[ $_rest =~ $_RX_TRUNC ]]; do
     _careful_stmt_at "${BASH_REMATCH[0]}" "$_rest"
     _careful_text_only "$_S" "$_R" || _hit=1
@@ -2031,6 +2056,38 @@ if [ -z "$WARN" ] && case "$CMD_MEDIUM_LOWER" in *truncate*) true ;; *) false ;;
     WARN="Destructive: SQL TRUNCATE detected. This deletes all rows from a table."
     PATTERN="truncate"
   fi
+fi
+
+# SQL DELETE asks with or without a WHERE: a WHERE shows neither that the rows
+# are safe to lose nor that anyone meant to lose them. With a SQL client in the
+# command, DELETE a, b FROM, DELETE t WHERE and MERGE ... THEN DELETE count too.
+# SQL that is only searched for or printed asks as well. A plain EXPLAIN plans
+# the delete without running it, so it does not.
+_SQL_B="(^|[^[:alnum:]_]|[\\\\][nrt])"
+_SQL_G="([[:space:]]|[\\\\][nrt]|/[*]([^*]|[*]+[^*/])*[*]+/|--[^${_NL}]*${_NL})+"
+_SQL_T="(%s|[]\"[:alnum:]_.\$\\\\{}@#[${_BT}-]+)"
+_SQL_MOD="((low_priority|quick|ignore|top[[:space:]]*[(][^()]*[)])${_SQL_G})*"
+_SQL_LIST="(${_SQL_T}([.][*])?([[:space:]]*,[[:space:]]*${_SQL_T}([.][*])?)*${_SQL_G})?"
+_RX_DELETE="${_SQL_B}delete${_SQL_G}from${_SQL_G}(only${_SQL_G})?${_SQL_T}((${_SQL_G}(as${_SQL_G})?[[:alnum:]_]+)?${_SQL_G}(where|using|returning|order|limit)([^[:alnum:]_]|\$)|[[:space:]]*(;|\"|'|[)]|\$))"
+_RX_DELETE_ANY="${_SQL_B}delete${_SQL_G}${_SQL_MOD}${_SQL_LIST}from${_SQL_G}${_SQL_T}|${_SQL_B}delete${_SQL_G}${_SQL_MOD}(${_SQL_T}${_SQL_G})?where([^[:alnum:]_]|\$)|${_SQL_B}then${_SQL_G}delete([^[:alnum:]_]|\$)|[\"'][[:space:]]*delete${_SQL_G}${_SQL_MOD}${_SQL_T}[[:space:]]*(;|\"|'|\$)"
+_RX_DELETE_BARE="(^|[\"';(${_NL}])[[:space:]]*delete${_SQL_G}${_SQL_MOD}${_SQL_T}[[:blank:]]*(;|\"|'|${_NL}|\$)"
+_RX_EXPLAIN="(^|[\"';(${_NL}]|[\\\\][nrt])[[:space:]]*explain(${_SQL_G}(query${_SQL_G}plan|plan${_SQL_G}for|verbose|extended|format[[:blank:]]*=[[:blank:]]*[a-z_]+))*${_SQL_G}\$"
+if [ -z "$WARN" ] && case "$CMD_SEARCHED_LOWER" in *delete*) true ;; *) false ;; esac; then
+  _rx="$_RX_DELETE"
+  if [[ $CMD_SEARCHED_LOWER =~ $_RX_SQL_CLIENT ]]; then _rx="$_RX_DELETE_ANY"; fi
+  if [[ $CMD_SEARCHED_LOWER =~ $_RX_SQL_CLI ]]; then _rx="$_rx|$_RX_DELETE_BARE"; fi
+  _rest="$CMD_SEARCHED_LOWER"; _n=0
+  while [[ $_rest =~ $_rx ]]; do
+    _m="${BASH_REMATCH[0]}"; _n=$((_n + 1))
+    _S="${_rest%%"$_m"*}"
+    _rest="${_rest:$((${#_S} + ${#_m}))}"
+    _S="$_S${_m%%delete*}"
+    [ "${#_S}" -gt 500 ] && _S="x${_S:$((${#_S} - 500))}"
+    if [ "$_n" -le 20 ] && [[ $_S =~ $_RX_EXPLAIN ]]; then continue; fi
+    WARN="Destructive: SQL DELETE detected. This deletes rows, and a WHERE clause does not make that safe or intended. Check which rows match and what depends on them."
+    PATTERN="sql_delete"
+    break
+  done
 fi
 
 # git push --force / -f / +refspec / --force-with-lease, read from the push's
@@ -2136,7 +2193,7 @@ $_GSTACK_HOME_DIR/projects/$SLUG/careful-patterns.txt"
       _PAT_RC=0
       printf '' | grep -qE -- "$_PAT" 2>/dev/null || _PAT_RC=$?
       [ "$_PAT_RC" -eq 2 ] && continue # invalid ERE — skip the line
-      if grep -qE -- "$_PAT" <<< "$CMD_MEDIUM" 2>/dev/null; then
+      if grep -qE -- "$_PAT" <<< "$CMD_SEARCHED" 2>/dev/null; then
         WARN="Project rule matched: $_PAT"
         PATTERN="project_rule"
         break
@@ -2150,7 +2207,6 @@ fi
 
 # --- Output ---
 if [ -n "$WARN" ]; then
-  _careful_log_fire "$PATTERN"
   gstack_hook_decision ask "[careful] $WARN"
 else
   echo '{}'

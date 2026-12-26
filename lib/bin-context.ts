@@ -384,7 +384,7 @@ function findUniqueRemoteBucket(stateRoot: string, primaryId: string): string {
   return count === 1 ? found : "";
 }
 
-function readRepoIdentity(stateRoot: string, slug: string): string {
+export function readRepoIdentity(stateRoot: string, slug: string): string {
   const bucket = join(stateRoot, "projects", slug);
   try {
     if (!lstatSync(bucket).isDirectory()) return "";
@@ -1091,7 +1091,7 @@ function claimOrDisambiguateBucket(
     }
     const hasFiles = bucketHasUserFiles(bucket);
     if (!hasFiles) {
-      if (isBase && hasCompetingCacheEntry(stateRoot, slug, primaryId, localId, ownV2, markerRoot, ownCfgFp, true, prevDirId)) {
+      if (isBase && hasCompetingCacheEntry(stateRoot, slug, primaryId, localId, ownV2, markerRoot, ownCfgFp, true, prevDirId, env)) {
         return { status: "foreign" };
       }
       return atomicClaimRepoIdentity(stateRoot, slug, primaryId, localId, allowLocalFallback, prevDirId);

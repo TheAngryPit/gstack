@@ -1,5 +1,5 @@
 /**
- * C4 (#2777): ship, plan-ceo-review, office-hours and design-review are carved on every host, and no
+ * C4 (#2777): ship, plan-ceo-review, and office-hours are carved on every host, and no
  * generated SKILL.md exceeds 160,000 UTF-8 bytes on any host or model overlay
  * setup can select. Carved sections on external hosts are pointed at relative
  * to the installed skill directory: `$GSTACK_ROOT/<skill>/sections/...` does
@@ -51,25 +51,24 @@ afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 describe('C4: external section pointers', () => {
   for (const config of EXTERNAL) {
-    test(`${config.name}: ship and plan-ceo-review point to sections in the installed layout`, () => {
-      const ship = sectionPath(context(config.name, 'ship'), 'ship', 'tests');
-      const plan = sectionPath(context(config.name, 'plan-ceo-review'), 'plan-ceo-review', 'review-sections');
-      expect(ship).toBe('`sections/tests.md` relative to the installed `gstack-ship` SKILL.md directory');
-      expect(plan).toBe('`sections/review-sections.md` relative to the installed `gstack-plan-ceo-review` SKILL.md directory');
-      expect(ship).not.toContain('$GSTACK_ROOT');
-      expect(plan).not.toContain('$GSTACK_ROOT');
+    test(`${config.name}: ship and plan-ceo-review point relative to the installed skill directory`, () => {
+      expect(sectionPath(context(config.name, 'ship'), 'ship', 'apple-release'))
+        .toBe('`sections/apple-release.md` relative to the installed `gstack-ship` SKILL.md directory');
+      expect(sectionPath(context(config.name, 'plan-ceo-review'), 'plan-ceo-review', 'review-sections'))
+        .toBe('`sections/review-sections.md` relative to the installed `gstack-plan-ceo-review` SKILL.md directory');
+      expect(sectionPath(context(config.name, 'ship'), 'ship', 'apple-release')).not.toContain('$GSTACK_ROOT');
     });
   }
 
   test('claude keeps its global-root pointer (bytes unchanged)', () => {
-    expect(sectionPath(context('claude', 'ship'), 'ship', 'tests')).toBe('`~/.claude/skills/gstack/ship/sections/tests.md`');
+    expect(sectionPath(context('claude', 'ship'), 'ship', 'apple-release')).toBe('`~/.claude/skills/gstack/ship/sections/apple-release.md`');
   });
 });
 
-describe('C4: ship, plan-ceo-review, office-hours, design-review and learn are carved on every external host', () => {
+describe('C4: plan-ceo-review, office-hours and learn are carved on every external host', () => {
   for (const config of EXTERNAL) {
     test(`${config.name}: every pointer in the carved skill resolves to a generated section file`, () => {
-      for (const skill of ['ship', 'plan-ceo-review', 'office-hours', 'design-review', 'learn']) {
+      for (const skill of ['plan-ceo-review', 'office-hours', 'learn']) {
         expect(usesLazySections(config.name, skill)).toBe(true);
         const dir = skillDir(config, renders.all, skill);
         const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, skill, 'sections', 'manifest.json'), 'utf8')) as { sections: Array<{ file: string }> };
@@ -97,16 +96,7 @@ describe('C4: ship, plan-ceo-review, office-hours, design-review and learn are c
     }
     expect(offenders).toEqual([]);
     const codex = ALL_HOST_CONFIGS.find(c => c.name === 'codex')!;
-    const engDir = skillDir(codex, renders.all, 'plan-eng-review');
-    expect(fs.readFileSync(path.join(engDir, 'SKILL.md'), 'utf8'))
-      .toContain('`sections/review-sections.md` relative to the installed `gstack-plan-eng-review` SKILL.md directory');
-    expect(fs.existsSync(path.join(engDir, 'sections', 'review-sections.md'))).toBe(true);
-    const htmlDir = skillDir(codex, renders.all, 'design-html');
-    const html = fs.readFileSync(path.join(htmlDir, 'SKILL.md'), 'utf8');
-    expect(html).toContain('`sections/detector-install-offer.md` relative to the installed `gstack-design-html` SKILL.md directory');
-    expect(fs.existsSync(path.join(htmlDir, 'sections', 'detector-install-offer.md'))).toBe(true);
-    expect(fs.readFileSync(path.join(htmlDir, 'sections', 'detector-install-offer.md'), 'utf8'))
-      .toContain('the user has never answered this. Ask now');
+    expect(fs.readdirSync(skillDir(codex, renders.all, 'autoplan')).filter(f => f.startsWith('plan-'))).toEqual([]);
   });
 
   test('learn stays lean across Gemini and every external host by carving sections/taste.md', () => {

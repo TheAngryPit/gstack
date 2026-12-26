@@ -44,15 +44,14 @@ describe('complete native Codex output', () => {
   test('all generated skills and sections reject executable legacy dispatch dependencies', () => {
     const files = corpus(skills).filter(file => !file.path.startsWith('gstack-claude-code/'));
     expect(files.some(file => file.path === 'gstack-office-hours/sections/design-and-handoff.md')).toBe(true);
-    expect(files.some(file => file.path === 'gstack-ship/sections/pr-body.md')).toBe(true);
+    expect(read('ship')).toContain('gstack-post pr-create');
     expect(readComplete('ship')).toContain('request_user_input_async');
-    expect(readComplete('ship')).toContain('${CODEX_HOME:-$HOME/.codex}/plans');
-    expect(readComplete('ship')).not.toContain('$HOME/.claude/plans');
+    expect(files.filter(file => file.text.includes('$HOME/.claude/plans'))).toEqual([]);
     const legacy = /ExitPlanMode|subagent_type:\s*["']general-purpose|run_in_background:\s*false|\bclaude\s+-p\b/;
     const violations = files.flatMap(file => file.text.split('\n').flatMap((line, index) => legacy.test(line) ? [`${file.path}:${index + 1}: ${line}`] : []));
     expect(violations).toEqual([]);
     expect(read('claude-code')).toContain('claude -p');
-    expect(read('review')).toContain('Fix-First');
+    expect(read('review')).toContain('verify accepted fixes independently');
     const officeHours = readComplete('office-hours');
     expect(officeHours).toContain('## Phase 4: Alternatives Generation');
     expect(officeHours).toContain('Produce 2-3 distinct implementation approaches.');
@@ -71,9 +70,14 @@ describe('complete native Codex output', () => {
     expect(output).toContain('review_not_run');
   });
 
-  test('spec review retains all five dimensions, bounded revisions, and concern persistence', () => {
+  test('spec review checks five dimensions and stops on unchanged work or resolved blockers', () => {
     const output = read('office-hours', 'design-and-handoff');
-    for (const criterion of ['Completeness', 'Consistency', 'Clarity', 'Scope', 'Feasibility', 'Maximum 3 iterations', 'Reviewer Concerns', 'quality_score']) expect(output).toContain(criterion);
+    expect(output).toMatch(/refuses a design that has not\s+changed since its last review/);
+    for (const criterion of [
+      'Completeness', 'Consistency', 'Clarity', 'Scope', 'Feasibility',
+      'UNCHANGED', 'PASS: no blocking findings remain', 'On a stop, do not re-dispatch',
+      'Reviewer Concerns', 'quality_score',
+    ]) expect(output).toContain(criterion);
     expect(output).toContain('fork_turns: "none"');
     expect(output).toContain('unreviewed doc');
   });
@@ -87,7 +91,7 @@ describe('complete native Codex output', () => {
   });
 
   test('readiness and report consumers preserve review data without promising Claude or recursive wrappers', () => {
-    for (const skill of ['ship', 'plan-ceo-review', 'plan-eng-review', 'plan-devex-review', 'devex-review']) {
+    for (const skill of ['plan-ceo-review', 'plan-eng-review', 'plan-devex-review', 'devex-review']) {
       const output = readComplete(skill);
       expect(output).toContain('Review Readiness Dashboard');
       expect(output).toContain('| Runs | Last');
@@ -110,12 +114,17 @@ describe('complete native Codex output', () => {
     expect(readComplete('plan-eng-review')).toContain('NO UNRESOLVED DECISIONS');
   });
 
-  test('ship documentation keeps full workflow and JSON completion without auto-approving gates', () => {
-    const output = read('ship', 'pr-body');
-    for (const criterion of ['CHANGELOG', 'documentation_section', 'pushed']) expect(output).toContain(criterion);
-    const documentation = read('ship', 'documentation');
-    for (const criterion of ['/document-release', 'files_updated', 'documentation_section', 'decisions', 'native Codex worker', 'never auto-approve']) expect(documentation).toContain(criterion);
-    expect(documentation).not.toContain('auto-choose the RECOMMENDED option');
+  test('ship verifies the tested commit and retains release and approval boundaries', () => {
+    const ship = readComplete('ship');
+    for (const criterion of [
+      'gstack-ship-policy show-effective', 'gstack-ship-release version',
+      "A run that executed no tests isn't a pass", 'gstack-ship-release push',
+      '--sha <tested-sha>', 'Never go around it', 'gstack-post pr-create',
+      '$GSTACK_ROOT/review/second-look.md', 'Without readers it stays a draft',
+      'head must be the commit you tested', 'Merge only if the person asked for it',
+      'gstack-land-check', '--match-head-commit <sha>',
+    ]) expect(ship).toContain(criterion);
+    expect(ship).not.toContain('auto-choose the RECOMMENDED option');
   });
 
   test('spec metadata matches the host and engine lock advice preserves process ownership', () => {
@@ -132,6 +141,7 @@ describe('complete native Codex output', () => {
     expect(claude('office-hours')).toContain('second opinion');
     expect(claude('office-hours', 'design-and-handoff')).toContain('Use the Agent tool');
     expect(claude('spec', 'gate-and-file')).toContain('claude -p');
-    expect(claude('ship', 'documentation')).toContain('subagent_type: "general-purpose"');
+    expect(claude('ship')).toContain('~/.claude/skills/gstack/review/second-look.md');
+    expect(claude('ship')).not.toContain('$GSTACK_ROOT/review/second-look.md');
   });
 });

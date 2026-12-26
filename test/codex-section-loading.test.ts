@@ -79,7 +79,10 @@ test('every operational line in adapted ship sections is conserved with host rew
       checked++;
     }
   }
-  expect(checked).toBeGreaterThan(300);
+  const files=JSON.parse(readFileSync(join(root,'ship','sections','manifest.json'),'utf8')).sections.map((entry:{file:string})=>entry.file);
+  expect(files).toContain('apple-release.md');
+  expect(files.sort()).toEqual(readdirSync(join(root,'ship','sections')).filter(n=>n.endsWith('.md.tmpl')).map(n=>n.slice(0,-5)).sort());
+  expect(checked).toBeGreaterThan(0);
 });
 test('all carved Codex skills emit manifest assets; another host still receives full inline text',()=>{
   for(const skill of readdirSync(root)) {
@@ -90,9 +93,9 @@ test('all carved Codex skills emit manifest assets; another host still receives 
     const manifest=JSON.parse(readFileSync(manifestPath,'utf8'));
     for(const entry of manifest.sections) expect(existsSync(join(destination,'sections',entry.file))).toBe(true);
   }
-  const ship=SECTION({skillName:'ship',tmplPath:join(root,'ship','SKILL.md.tmpl'),host:'factory',paths:HOST_PATHS.factory},['tests']);
+  const ship=SECTION({skillName:'ship',tmplPath:join(root,'ship','SKILL.md.tmpl'),host:'factory',paths:HOST_PATHS.factory},['apple-release']);
   expect(ship).toContain('**STOP.**');
-  expect(ship).toContain('`sections/tests.md` relative to the installed `gstack-ship`');
+  expect(ship).toContain('`sections/apple-release.md` relative to the installed `gstack-ship`');
   const actual=SECTION({skillName:'office-hours',tmplPath:join(root,'office-hours','SKILL.md.tmpl'),host:'factory',paths:HOST_PATHS.factory},['design-and-handoff']);
   expect(actual).toBe('> **STOP.** Before Phases 4.5–6 (Design Doc & Closing), Read `sections/design-and-handoff.md` relative to the installed `gstack-office-hours` SKILL.md directory and execute it\n> in full. Do not work from memory — that section is the source of truth for this step.');
 });

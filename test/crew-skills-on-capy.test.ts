@@ -15,7 +15,7 @@ import { CREW_SKILLS, RETIRED_SKILLS, onCapyMachine, unregisteredSkills } from '
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const REGISTRY = path.join(ROOT, 'bin', 'gstack-install-registry.sh');
-const BINS = ['gstack-config', 'gstack-relink', 'gstack-patch-names', 'gstack-skill-name.sh', 'gstack-state-root.sh', 'gstack-install-registry.sh'];
+const BINS = ['gstack-config', 'gstack-lock.sh', 'gstack-path-spelling.sh', 'gstack-relink', 'gstack-patch-names', 'gstack-skill-name.sh', 'gstack-state-root.sh', 'gstack-install-registry.sh'];
 
 let tmp: string;
 let home: string;
@@ -156,7 +156,7 @@ describe('the harness registrar registers /captain only on Capy', () => {
     expect(hermes).not.toContain('gstack-captain');
   }, 120_000);
 
-  test('on Capy both renders carry captain under --pack full and exclude it under default Core-10', () => {
+  test('on Capy both renders carry captain under --pack full and exclude it under default core', () => {
     const core = sourceNames({ CAPY_MACHINE_CONFIG: '/etc/capy/machine.json' });
     expect(core.dots).not.toContain('captain');
     expect(core.hermes).not.toContain('gstack-captain');

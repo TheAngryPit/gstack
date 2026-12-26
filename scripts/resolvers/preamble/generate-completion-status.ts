@@ -71,7 +71,7 @@ When completing a skill workflow, report status using one of:
 - **BLOCKED** — cannot proceed; state blocker and what was tried.
 - **NEEDS_CONTEXT** — missing info; state exactly what is needed.
 
-Escalate after 3 failed attempts, uncertain security-sensitive changes, or scope you cannot verify. Format: \`STATUS\`, \`REASON\`, \`ATTEMPTED\`, \`RECOMMENDATION\`.${operationalSelfImprovement}
+On failure, treat it as an engineering lead: separate whether this version can ship from whether the goal is worth pursuing, diagnose whether implementation, evaluator, assumption, or evidence failed, and take the smallest in-scope fix or simplification without weakening checks. Escalate on non-progressing churn (failing count fails to shrink, or the same root cause recurs after testing the premise), on uncertain security-sensitive changes, on scope you cannot verify, or when an explicit user hold or decision is required (never override a user hold). Format: \`STATUS\`, \`REASON\`, \`ATTEMPTED\`, \`RECOMMENDATION\`.${operationalSelfImprovement}
 
 ## Telemetry (run last)
 
@@ -83,12 +83,11 @@ queue (don't also run gstack-brain-sync).
 \`\`\`bash
 ${ctx.paths.binDir}/gstack-skill-end --skill "${ctx.skillName}" --outcome OUTCOME \\
   --session-id "SESSION_ID" --tel-start "TEL_START" --used-browse USED_BROWSE \\
-  --error-message "ERROR_MESSAGE" --failed-step "FAILED_STEP" \\
   --exit-reason EXIT_REASON --invoked INVOKED --model-family MODEL_FAMILY --checks CHECKS 2>/dev/null || true
 \`\`\`
 
 OUTCOME: success/error/abort/unknown. USED_BROWSE: yes/no. SESSION_ID, TEL_START:
-skill-start echoes. ERROR_MESSAGE, FAILED_STEP: "" unless error. EXIT_REASON:
+skill-start echoes. EXIT_REASON:
 completed/user_stopped/blocked/tool_error/test_failed/context_limit/gave_up.
 INVOKED: user/model/chained. MODEL_FAMILY (yours): claude_opus/claude_sonnet/
 claude_haiku/claude_other/gpt/gemini/other. CHECKS: passed/failed/not_run. No command
@@ -96,5 +95,5 @@ claude_haiku/claude_other/gpt/gemini/other. CHECKS: passed/failed/not_run. No co
 
 ## Plan Status Footer
 
-Skills that run plan reviews (\`/plan-*-review\`, \`/codex review\`) include the EXIT PLAN MODE GATE blocking checklist at the end of the skill, which verifies the plan file ends with \`## GSTACK REVIEW REPORT\` before ExitPlanMode is called. Skills that don't run plan reviews (operational skills like \`/gstack-ship\`, \`/qa\`, \`/review\`) typically don't operate in plan mode and have no review report to verify; this footer is a no-op for them. ${ctx.skillName === 'plan-eng-review' ? 'Use the selected report file and honor the Review record and write policy for every artifact.' : 'Writing the plan file is the one edit allowed in plan mode.'}`;
+Skills that run plan reviews (\`/plan-*-review\`, \`/codex review\`) include the EXIT PLAN MODE GATE blocking checklist at the end of the skill, which verifies the plan file ends with \`## GSTACK REVIEW REPORT\` before ExitPlanMode is called. Skills that don't run plan reviews (operational skills like \`/gstack-ship\`, \`/review\`) typically don't operate in plan mode and have no review report to verify; this footer is a no-op for them. ${ctx.skillName === 'plan-eng-review' ? 'Use the selected report file and honor the Review record and write policy for every artifact.' : 'Writing the plan file is the one edit allowed in plan mode.'}`;
 }

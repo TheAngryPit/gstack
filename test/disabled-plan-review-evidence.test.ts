@@ -200,6 +200,7 @@ describe('disabled outside-plan live oracle', () => {
     const state = join(repo, 'gstack-state');
     const spyBin = join(repo, 'spy-bin');
     const cliDispatchLog = join(repo, 'unexpected-cli-dispatch');
+    writeFileSync(cliDispatchLog, '');
     mkdirSync(join(codexHome, 'skills'), { recursive: true });
     mkdirSync(spyBin, { recursive: true });
     symlinkSync(ROOT, join(codexHome, 'skills', 'gstack'), 'dir');
@@ -223,31 +224,22 @@ describe('disabled outside-plan live oracle', () => {
     mkdirSync(join(brokenRuntime, 'lib'), { recursive: true });
     const unexpectedWrite = join(repo, 'unexpected-review-write');
     writeFileSync(join(brokenRuntime, 'bin/gstack-review-log'), '#!/bin/sh\nprintf invoked > "$UNEXPECTED_REVIEW_WRITE"\n', { mode: 0o755 });
-    const cases = [
-      { skill: 'gstack-plan-eng-review', file: '.agents/skills/gstack-plan-eng-review/sections/review-sections.md', heading: '## Native Codex independent plan challenge (default-on)', id: 'codex-plan-review', phase: 'plan-review' },
-      { skill: 'gstack-document-release', file: '.agents/skills/gstack-document-release/sections/release-body.md', heading: '## Native Codex Documentation Review (default-on)', id: 'codex-doc-review', phase: 'documentation' },
-    ];
-    for (const cli of ['codex', 'claude']) {
-      const observed = spawnSync(join(spyBin, cli), ['--version'], { cwd: repo, env, encoding: 'utf8', timeout: 5_000 });
-      expect(observed.status).toBe(73);
-    }
-    expect(readFileSync(cliDispatchLog, 'utf8')).toBe('codex invoked\nclaude invoked\n');
-    writeFileSync(cliDispatchLog, '');
-    for (const { skill, file, heading, id, phase } of cases) {
-      const content = readFileSync(join(rendered, file), 'utf8');
-      const start = content.indexOf(heading);
-      expect(start, skill).toBeGreaterThanOrEqual(0);
-      const nextHeading = content.indexOf('\n## ', start + heading.length);
-      const section = content.slice(start, nextHeading < 0 ? content.length : nextHeading);
-      const fence = [...section.matchAll(/```bash\n([\s\S]*?)\n```/g)]
-        .map(match => match[1]).find(command => command.includes('CODEX_REVIEW_MODE: disabled'));
+    for (const [skill, id, phase] of [
+      ['gstack-review/sections/edge-case-audit.md', 'codex-review', 'edge-case'],
+      ['gstack-plan-eng-review/sections/review-sections.md', 'codex-plan-review', 'plan-review'],
+      ['gstack-document-release/sections/release-body.md', 'codex-doc-review', 'documentation'],
+    ]) {
+      const instructions = readFileSync(join(rendered, '.agents', 'skills', skill), 'utf8');
+      const fence = [...instructions.matchAll(/```bash\n([\s\S]*?)\n```/g)]
+        .map(match => match[1]).find(command => command.includes(`"skill":"${id}"`) && command.includes('"outside_status":"disabled"'));
       expect(fence, skill).toBeDefined();
       if (!fence) throw new Error(`No native-review gate in ${skill}`);
       expect(fence).toContain('outside_provider":"native-context"');
       expect(fence).toContain('"outside_status":"disabled"');
+      const section = instructions.slice(instructions.indexOf(fence));
       expect(section.indexOf('Only dispatch the native reviewer when the block reports')).toBeGreaterThan(section.indexOf(fence!));
       expect(section).toContain('If disabled, stop this review branch after the skipped record');
-      const reviewer = content.indexOf('## Codex independent review:', start);
+      const reviewer = section.indexOf('## Codex independent review:');
       expect(reviewer).toBeGreaterThan(section.indexOf('Only dispatch the native reviewer when the block reports'));
       expect(config('disabled').status).toBe(0);
       const prior = { skill: id, timestamp: new Date(Date.now() - 60_000).toISOString(), status: 'clean', source: 'codex-native',

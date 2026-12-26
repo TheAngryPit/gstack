@@ -27,10 +27,20 @@ for (const [, name, path] of catalog.matchAll(/^- \[([a-z0-9-]+)\]\((workflows\/
   if (md.includes('sections/preamble.md')) assert(read(join(base, path, '../sections/preamble.md')).length);
 }
 assert.equal(routes.size, readdirSync(join(root, base, 'workflows')).length);
-for (const name of ['review', 'qa-only', 'plan-eng-review', 'gstack-ship']) assert(routes.has(name), name);
-assert(!routes.has('captain'));
+for (const name of ['review', 'plan-design-review', 'plan-eng-review', 'gstack-ship']) assert(routes.has(name), name);
+for (const name of ['captain', 'qa', 'qa-only', 'design-review']) assert(!routes.has(name), name);
 assert.match(read(base + '/workflows/gstack-review/sections/review-army.md'), /sessions_spawn/);
-assert.match(read(base + '/workflows/gstack-ship/sections/pr-body.md'), /attribution only as required/);
+const ship = read(base + '/workflows/gstack-ship/SKILL.md');
+assert.equal(read(base + '/second-look.md'), readFileSync(join(import.meta.dir, '../../review/second-look.md'), 'utf8'));
+for (const name of ['review', 'ship', 'codex', 'land-and-deploy']) {
+  const guide = read(base + '/workflows/gstack-' + name + '/SKILL.md');
+  assert(guide.includes('`../../second-look.md`'), name);
+  assert(!guide.includes('~/.openclaw/skills/gstack/review/second-look.md'), name);
+}
+assert.match(ship, /gstack-post pr-create/);
+assert.match(ship, /head must be the commit you tested/);
+assert.doesNotMatch(ship, /generated with (?:\[)?(?:claude code|openai codex)|co-authored-by: *(?:claude|codex)/i);
+assert.match(read(base + '/SKILL.md'), /attribution rules of the repository and the acting account/);
 for (const file of readdirSync(root, { recursive: true, withFileTypes: true })) {
   assert(!file.isSymbolicLink());
   if (!file.isFile() || /\.(png|jpg)$/.test(file.name)) continue;

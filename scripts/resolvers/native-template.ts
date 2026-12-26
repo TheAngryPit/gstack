@@ -65,18 +65,20 @@ export function adaptNativeTemplate(text: string, ctx: TemplateContext, source: 
   }
   if (ctx.skillName === 'autoplan') return adaptAutoplan(text, ctx, source);
   if (ctx.skillName === 'captain' && source.endsWith('/SKILL.md.tmpl')) {
-    text = replaceBlock(text, '## Running without Capy (local worktrees)', '## Where the protocols differ',
-      `## Running on Codex (local worktrees)
+    text = `---
+name: captain
+description: Coordinate authorized native workers.
+---
+# /captain
 
-Only delegate when the task authorizes a worker. Use an owned worktree for
-each writer and give it the exact branch, paths and allowed operations.
-Use the active Codex session's advertised native transport. Run no external
-model process or spend without separate authorization.
+Coordinate only work the operator authorized. The operator controls spending,
+publication and merging. Do not start Capy, external models, paid services,
+or workers without the necessary authority.
 
 ${nativeWorker}
 
-The controller owns merging and release gates. Preserve each lane's deadline,
-owner and recovery state. A worker or queue receipt grants no merge authority.`);
+Give each worker a bounded task, ownership and proof requirement. The
+coordinator integrates results and preserves all human gates.`;
   }
   if (ctx.skillName === 'ship') text = adaptShipWorkers(text, ctx, source);
   if (ctx.skillName === 'spec' && source.endsWith('/SKILL.md.tmpl')) {
@@ -156,13 +158,13 @@ separation cross-model evidence; preserve unknown model identity as unknown.`);
 
     text = replaceBlock(text, '**Audit trail (always):**', '### Phase 4.5b:', `**Audit trail (always):** append a content-free record — no spec text or quoted
 spans, only category identifiers and the SHA-256 of the exact final body. Allocate
-an owned private input with \`bun "$GSTACK_BIN/gstack-private-input" --prepare\`.
+an owned private input with \`bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null "$GSTACK_BIN/gstack-private-input" --prepare\`.
 Use the file-edit tool to write literal bytes to its exact returned path, never
 shell interpolation, a heredoc or a shared filename. Retain this SAME file for
 the following regex scan and approved downstream consumers. A changed draft
 invalidates both this audit and the scan; repeat both on the new exact bytes.
 
-Invoke \`bun "$GSTACK_ROOT/lib/redact-audit-log.ts" '<metadata-json>' "<trusted allocated path>"\`.
+Invoke \`bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null "$GSTACK_ROOT/lib/redact-audit-log.ts" '<metadata-json>' "<trusted allocated path>"\`.
 The metadata object has repo_visibility (public/private/internal/unknown), outcome
 (clean/flagged), categories_flagged (only fixed identifiers for the five categories
 above), and an empty spec_archive_path. Serialize those allowlisted metadata values
@@ -215,6 +217,17 @@ that review succeeds or is explicitly waived. --no-gate skips scoring only;
 redaction always runs, no flag disables it.
 
 `);
+    text = replaceBlock(text, '**Scoring outcomes:**', '### Phase 5:', `**Scoring outcomes:**
+
+- **Score ≥7:** report the score and continue to Phase 5.
+- **Score <7, iteration 1:** report ambiguities and ask whether to revise and re-score.
+- **Score <7, iteration 2:** report remaining ambiguities and offer filing with
+  the gaps, saving locally, or one more revision.
+- Max 3 dispatches total. If still <7 after iteration 3, offer filing with gaps or
+  saving locally. No fourth dispatch occurs in this run; do not silently exceed
+  the cap. Never call an unverified score a pass.
+
+`);
     text = text.replace('Max 3 dispatches total. If still <7 after iter 3, AskUserQuestion same options.',
         'Max 3 dispatches total. If still <7 after iter 3, ask the same operator outcomes; one more revision may edit/save the draft locally, but No fourth dispatch occurs in this run. Do not silently exceed the cap.')
       .replace('**Cleanup:** `rm -f "$TMPERR_GATE"` after processing.',
@@ -232,7 +245,7 @@ redaction always runs, no flag disables it.
         !issueSection.includes('passes both to `gh` as arguments')) {
       throw new Error('spec native issue-sink contract drift');
     }
-    const manualStart = 'If `gh` is not available, print:';
+    const manualStart = 'If `gh` is not available, no scan for public readers has run yet.';
     const manualEnd = 'Then emit the rendered title + body.';
     const manualStartIndex = text.indexOf(manualStart);
     const manualEndIndex = text.indexOf(manualEnd, manualStartIndex);

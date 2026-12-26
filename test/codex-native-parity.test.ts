@@ -9,7 +9,8 @@ const ctx: TemplateContext = { skillName: 'review', tmplPath: 'review/SKILL.md.t
 describe('Codex native capability parity', () => {
   test('legacy recursive/provider wrappers are excluded, review capability remains', () => {
     expect(codex.generation.skipSkills).toEqual(['codex']);
-    for (const name of ['DESIGN_OUTSIDE_VOICES', 'ADVERSARIAL_STEP', 'CODEX_SECOND_OPINION', 'CODEX_PLAN_REVIEW', 'CODEX_DOC_REVIEW', 'REVIEW_ARMY']) {
+    expect(codex.suppressedResolvers).not.toContain('REVIEW_ARMY');
+    for (const name of ['DESIGN_OUTSIDE_VOICES', 'ADVERSARIAL_STEP', 'CODEX_SECOND_OPINION', 'CODEX_PLAN_REVIEW', 'CODEX_DOC_REVIEW']) {
       expect(codex.suppressedResolvers).not.toContain(name);
       const output = RESOLVERS[name](name === 'DESIGN_OUTSIDE_VOICES' ? { ...ctx, skillName: 'plan-design-review' } : ctx);
       expect(output).toContain('Codex independent review');

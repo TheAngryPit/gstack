@@ -1,1 +1,4 @@
-{"sha":"8ad814c8d106550373bfeab03b1c4dc1eac214181b1ce53c6f27a5d87e0596f2","replay":"review-lean-standalone-noloss"}
+{
+  "sha": "0533bb6780ce1c572d09fec0af84be30324f2bcf57c964ef4dd04852d54368fd",
+  "replay": "fix-checked-by-itself"
+}
