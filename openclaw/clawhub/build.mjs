@@ -1,4 +1,4 @@
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { CREW_SKILLS, RETIRED_SKILLS } from '../../scripts/discover-skills.ts';
@@ -47,7 +47,13 @@ for (const dir of readdirSync(dirs).sort()) {
     copyFileSync(join(root, 'review/specialists/cross-cutting.md'), join(sections, 'cross-cutting.md'));
     writeFileSync(army, readFileSync(army, 'utf8').replace('`$GSTACK_ROOT/review/specialists/cross-cutting.md`', '`cross-cutting.md` relative to this section'));
   }
-  const portable = md.replaceAll('~/.openclaw/skills/gstack/review/second-look.md', '../../second-look.md');
+  const inline = (file, title) => existsSync(join(from, file)) ? '`' + file + '`' : title;
+  const portable = md
+    .replaceAll('~/.openclaw/skills/gstack/review/second-look.md', '../../second-look.md')
+    .replaceAll('(`browse/SKILL.md`, `sections/command-list.md`)', '(read `workflows/gstack-browse/SKILL.md` via skills_read, “Full Command List”)')
+    .replaceAll('`sections/gate-and-file.md`', inline('sections/gate-and-file.md', 'the “Phase 4.5: Quality Gate” and filing instructions in this guide'))
+    .replaceAll('`sections/audit-scope.md`', inline('sections/audit-scope.md', '“README quality check” in this guide'))
+    .replaceAll('`sections/review-sections.md`', inline('sections/review-sections.md', '“Review Sections” in this guide'));
   if (portable !== md) writeFileSync(join(skill, path, 'SKILL.md'), portable);
   const summary = description.split('Voice triggers')[0].trim().replace(/\s+/g, ' ');
   const sentence = summary.match(/^.*?[.!?](?= |$)/)?.[0] ?? summary;
