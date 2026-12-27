@@ -2,6 +2,7 @@ name: Free Tests
 on:
   pull_request:
     branches: [main]
+    types: [opened, edited, synchronize, reopened]
   push:
     branches: [main]
   workflow_dispatch:
@@ -20,8 +21,12 @@ jobs:
       GIT_COMMITTER_NAME: Downstream CI Fixture
       GIT_COMMITTER_EMAIL: downstream-ci@example.test
     steps:
+      - name: Reject outside fork execution
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        run: exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
@@ -44,3 +49,190 @@ jobs:
           test/codex-fork-paid-boundary.test.ts
           test/bun-resolve.test.ts
           test/session-update-autostash.test.ts
+
+  free-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    needs: free-suite
+    if: always()
+    steps:
+      - name: Reject outside fork execution
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        run: exit 1
+      - name: Require downstream free suite
+        if: needs.free-suite.result != 'success'
+        run: exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Run free gate regressions
+        run: >-
+          bun test --timeout 120000
+          test/plain-title.test.ts
+          test/compare-pr-version.test.ts
+          test/version-gate-fragments.test.ts
+          test/gen-skill-docs-checks.test.ts
+
+  windows-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      BUN_CONFIG_HTTP_IDLE_TIMEOUT: '30'
+    steps:
+      - name: Reject outside fork execution
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        shell: bash
+        run: exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - name: Install and start core skills
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global user.email 'windows-smoke@gstack.test'
+          git config --global user.name 'Windows Smoke'
+          git config --global init.defaultBranch main
+          bun install --frozen-lockfile
+          SMOKE_HOME="$RUNNER_TEMP/smoke-home"
+          mkdir -p "$SMOKE_HOME"
+          USERPROFILE="$(cygpath -w "$SMOKE_HOME")"
+          export HOME="$SMOKE_HOME" USERPROFILE
+          ./setup --host claude
+          for skill in ship review browse; do
+            output=$(timeout 120 "$HOME/.claude/skills/gstack/bin/gstack-skill-start" --skill "$skill" --model claude 2>&1 < /dev/null)
+            grep -q '^SKILL_START_PROTO: 1' <<< "$output"
+          done
+          browse="$HOME/.claude/skills/gstack/browse/dist/browse.exe"
+          [ -f "$browse" ] || browse="$HOME/.claude/skills/gstack/browse/dist/browse"
+          test -f "$browse"
+          bun -e 'Bun.serve({hostname:"127.0.0.1",port:47124,fetch:()=>new Response("gstack-windows-smoke-ok")}); setInterval(()=>{},1<<30)' &
+          page_pid=$!
+          trap 'kill "$page_pid" 2>/dev/null || true; "$browse" stop >/dev/null 2>&1 || true' EXIT
+          mkdir -p "$RUNNER_TEMP/unrelated-dir"
+          cd "$RUNNER_TEMP/unrelated-dir"
+          output=$(printf '%s\n' '[["goto","http://127.0.0.1:47124/"],["text"]]' | "$browse" chain)
+          grep -q 'gstack-windows-smoke-ok' <<< "$output"
+      - name: Run Windows smoke regressions
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/windows-smoke-files.txt" <<'LIST'
+          test/setup-windows-fallback.test.ts
+          test/setup-staged-copy.test.ts
+          test/setup-windows-rerun-refresh.test.ts
+          test/setup-skill-copies.test.ts
+          test/setup-bun-cmd-and-pipe-bugs.test.ts
+          test/gstack-launch-probe.test.ts
+          test/state-root-parity.test.ts
+          test/bun-isolation-launch.test.ts
+          test/gstack-lease-git-bash.test.ts
+          test/gstack-wtree-windows-paths.test.ts
+          browse/test/find-browse.test.ts
+          browse/test/cli-chain-stdin.test.ts
+          browse/test/windows-spawn-hide.test.ts
+          LIST
+          bun run scripts/test-free-shards.ts --files-from "$RUNNER_TEMP/windows-smoke-files.txt"
+
+  check-freshness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Reject outside fork execution
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        run: exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - run: bun run gen:skill-docs --host all
+      - run: git diff --exit-code
+      - name: Reject untracked generated files
+        run: test -z "$(git ls-files --others --exclude-standard)"
+
+  version-gate:
+    name: Check VERSION is not stale vs queue
+    permissions:
+      contents: read
+      pull-requests: read
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Reject outside fork execution
+        if: github.event.pull_request.head.repo.full_name != github.repository
+        run: exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - name: Compare VERSION to queue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          PR_VERSION="$(tr -d '[:space:]' < VERSION)"
+          export PR_VERSION
+          git fetch origin "$BASE_REF"
+          base_version=$(bash .github/scripts/history-read.sh "origin/$BASE_REF" VERSION --absent 0.0.0.0 | tr -d '[:space:]')
+          bump=$(bun run scripts/detect-bump.ts "$base_version" "$PR_VERSION")
+          bun run bin/gstack-next-version --base "$BASE_REF" --bump "$bump" --current-version "$base_version" --workspace-root null --exclude-pr "$PR_NUMBER" > next.json
+          jq -e '.offline == false and .complete == true and (.unknown_claims | length == 0)' next.json > /dev/null
+          PR_CHANGED_FILES=$(gh api --paginate "repos/$REPOSITORY/pulls/$PR_NUMBER/files" --jq '.[].filename')
+          export PR_CHANGED_FILES
+          bun --no-env-file --config=/dev/null run scripts/compare-pr-version.ts next.json "$PR_NUMBER"
+
+  plain-title:
+    name: Plain title
+    permissions:
+      contents: read
+      pull-requests: read
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - name: Check PR wording
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+          PR_CREATED_AT: ${{ github.event.pull_request.created_at }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          jq -e '.pull_request.title | type == "string" and length > 0' "$GITHUB_EVENT_PATH" > /dev/null
+          printf '%s' "$PR_TITLE" > "$RUNNER_TEMP/title.txt"
+          jq -j '.pull_request.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/body.txt"
+          gh api --paginate "repos/$REPOSITORY/pulls/$PR_NUMBER/commits" --jq '.[] | select((.parents | length) < 2) | .commit.message | split("\n")[0]' > "$RUNNER_TEMP/commits.txt"
+          bun --no-env-file --config=/dev/null bin/gstack-plain-title check --title-file "$RUNNER_TEMP/title.txt" --created-at "$PR_CREATED_AT" --mode warn --annotate
+          bun --no-env-file --config=/dev/null bin/gstack-plain-title check --body-file "$RUNNER_TEMP/body.txt" --created-at "$PR_CREATED_AT" --mode warn --annotate
+          bun --no-env-file --config=/dev/null bin/gstack-plain-title check --branch "$PR_BRANCH" --commits-file "$RUNNER_TEMP/commits.txt" --created-at "$PR_CREATED_AT" --mode warn --annotate

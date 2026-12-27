@@ -66,9 +66,16 @@ describe('generator artifact and dry-run contract', () => {
   test('each host renders one shared preamble, beside every pointer and named by its id', () => {
     const pointerId = /^## Shared preamble \(load first\)\n\nThis skill follows gstack shared preamble `([0-9a-f]{12})`/m;
     const preambles = generated.artifacts.filter(a => a.kind === 'preamble');
+    const openclawGbrain = generated.artifacts.find(a => a.host === 'openclaw' && a.relativePath === '.openclaw/skills/gstack-setup-gbrain/SKILL.md');
+    expect(openclawGbrain).toBeDefined();
+    const nativeGbrain = fs.readFileSync(path.join(render, openclawGbrain!.relativePath), 'utf-8');
+    expect(nativeGbrain).toContain('Check the existing OpenClaw MCP binding');
+    expect(nativeGbrain).not.toMatch(pointerId);
     const skills = generated.artifacts.filter(a => a.kind === 'skill' && pointerId.test(fs.readFileSync(path.join(render, a.relativePath), 'utf-8')));
+    const nativePreamble = preambles.find(a => a.host === 'openclaw' && a.relativePath === '.openclaw/skills/gstack-setup-gbrain/sections/preamble.md');
+    expect(nativePreamble).toBeDefined();
     expect(skills.length).toBeGreaterThan(39 * ALL_HOST_NAMES.length);
-    expect(preambles.map(a => `${a.host}:${path.dirname(path.dirname(a.relativePath))}`).sort())
+    expect(preambles.filter(a => a !== nativePreamble).map(a => `${a.host}:${path.dirname(path.dirname(a.relativePath))}`).sort())
       .toEqual([...new Set(skills.map(a => `${a.host}:${path.dirname(a.relativePath)}`))].sort());
     for (const host of ALL_HOST_NAMES) {
       const bodies = new Set(preambles.filter(a => a.host === host).map(a => fs.readFileSync(path.join(render, a.relativePath), 'utf-8')));

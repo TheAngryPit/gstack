@@ -1,7 +1,7 @@
 {
   "name": "@theangrypit/gstack-openclaw",
-  "version": "0.1.2",
-  "description": "Ask your OpenClaw agent to review a plan, check a pull request or reproduce a bug. One skill picks the gstack guide. Shell and browser workflows need a trusted local gstack installation.",
+  "version": "0.1.3",
+  "description": "Ask your OpenClaw agent to review a plan, check a pull request or reproduce a bug. One skill picks the gstack guide. Use native gateway actions directly. Shell helpers need a trusted gstack installation.",
   "license": "MIT",
   "repository": {
     "type": "git",

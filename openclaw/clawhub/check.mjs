@@ -25,6 +25,17 @@ for (const [, name, path] of catalog.matchAll(/^- \[([a-z0-9-]+)\]\((workflows\/
   const md = read(join(base, path));
   assert.equal(Bun.YAML.parse(md.split('\n---')[0].slice(4)).name, name);
   if (md.includes('sections/preamble.md')) assert(read(join(base, path, '../sections/preamble.md')).length);
+  for (const [file] of md.matchAll(/(?<![\w/.-])(?:sections|templates)\/[\w-]+\.md\b/g)) {
+    assert(read(join(base, path, '..', file)).trim(), path + ' → ' + file);
+  }
+  for (const [file] of md.matchAll(/workflows\/[\w-]+\/SKILL\.md/g)) {
+    assert(read(join(base, file)).trim(), file);
+  }
+  for (const title of ['Full Command List', 'Phase 4.5: Quality Gate', 'README quality check', 'Review Sections']) {
+    if (!md.includes('“' + title + '”')) continue;
+    const target = title === 'Full Command List' ? read(base + '/workflows/gstack-browse/SKILL.md') : md;
+    assert(target.split('\n').some(line => line.replace(/^#+ /, '') !== line && line.replace(/^#+ /, '').startsWith(title)), path + ' → ' + title);
+  }
 }
 assert.equal(routes.size, readdirSync(join(root, base, 'workflows')).length);
 for (const name of ['review', 'plan-design-review', 'plan-eng-review', 'gstack-ship']) assert(routes.has(name), name);
@@ -50,6 +61,8 @@ assert.match(ship, /gstack-post pr-create/);
 assert.match(ship, /head must be the commit you tested/);
 assert.doesNotMatch(ship, /generated with (?:\[)?(?:claude code|openai codex)|co-authored-by: *(?:claude|codex)/i);
 assert.match(read(base + '/SKILL.md'), /attribution rules of the repository and the acting account/);
+assert.match(read(base + '/SKILL.md'), /Prefer available authorized native actions over shell instructions/);
+assert.match(read(base + '/SKILL.md'), /Apply Aside or \$B instructions only if that driver was selected/);
 for (const file of readdirSync(root, { recursive: true, withFileTypes: true })) {
   assert(!file.isSymbolicLink());
   if (!file.isFile() || /\.(png|jpg)$/.test(file.name)) continue;
