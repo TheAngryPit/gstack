@@ -49,7 +49,7 @@ Already working in Fuller Stack or Pstack Extras? Ask for the missing check in t
 
 ## Connect the tools
 
-The plugin ships the guides. For commands, follow the [OpenClaw setup guide](https://github.com/TheAngryPit/gstack/blob/main/docs/OPENCLAW.md) on the machine that runs them. Set `GSTACK_ROOT` to a trusted gstack checkout with `bin/` and `lib/` and check that the required helper exists. You can reuse an existing checkout. If your agent also lists `gstack`, select `gstack-openclaw` for this plugin.
+The plugin ships the guides. Use authorized native actions, including the gateway browser, directly. Only for gstack shell helpers, follow the [OpenClaw setup guide](https://github.com/TheAngryPit/gstack/blob/main/docs/OPENCLAW.md) on the machine that runs them. Set `GSTACK_ROOT` to a trusted gstack checkout with `bin/` and `lib/` and check that the required helper exists. You can reuse an existing checkout. If your agent also lists `gstack`, select `gstack-openclaw` for this plugin.
 
 Browser checks need a browser and an authorized target. Independent reviews need permission to start separate sessions and collect their results. If a tool is missing, ask which checks ran and which are still open.
 
