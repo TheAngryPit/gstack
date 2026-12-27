@@ -16,11 +16,30 @@ test('only downstream free validation workflows are active', () => {
     expect(workflow.on.pull_request_target).toBeUndefined();
     expect(workflow.permissions).toEqual({ contents: 'read' });
     expect(source).not.toMatch(/secrets\.|ubicloud-standard|test-paid|eval:bg|docker\/(?:login|build-push)-action/);
-    for (const job of Object.values(workflow.jobs) as any[]) {
-      expect(job['runs-on']).toBe('ubuntu-24.04');
-      expect(job.permissions).toBeUndefined();
+    for (const [id, job] of Object.entries(workflow.jobs) as [string, any][]) {
+      expect(job['runs-on']).toBe(file === 'free-tests.yml' && id === 'windows-smoke' ? 'windows-latest' : 'ubuntu-24.04');
+      if (file === 'free-tests.yml' && (id === 'version-gate' || id === 'plain-title')) {
+        expect(job.permissions).toEqual({ contents: 'read', 'pull-requests': 'read' });
+      } else {
+        expect(job.permissions).toBeUndefined();
+      }
+      if (file === 'free-tests.yml' && id !== 'plain-title') {
+        expect(job.steps[0].if).toContain("github.event.pull_request.head.repo.full_name != github.repository");
+        expect(job.steps[0].run).toBe('exit 1');
+      }
     }
   }
+});
+
+test('required checks run real gates on the fork', () => {
+  const workflow = Bun.YAML.parse(readFileSync(resolve(active, 'free-tests.yml'), 'utf8')) as any;
+  expect(workflow.jobs['free-tests'].needs).toBe('free-suite');
+  expect(workflow.jobs['free-tests'].steps.some((step: any) => step.run?.includes('test/version-gate-fragments.test.ts'))).toBe(true);
+  expect(workflow.jobs['windows-smoke'].steps.some((step: any) => step.run?.includes('test-free-shards.ts --files-from'))).toBe(true);
+  expect(workflow.jobs['version-gate'].name).toBe('Check VERSION is not stale vs queue');
+  expect(workflow.jobs['check-freshness'].steps.some((step: any) => step.run?.includes('gen:skill-docs --host all'))).toBe(true);
+  expect(workflow.jobs['plain-title'].name).toBe('Plain title');
+  expect(workflow.jobs['plain-title'].steps[0].with.ref).toBe('${{ github.event.pull_request.base.sha }}');
 });
 
 test('the update resolver requires every active main-push workflow and actual job name', () => {

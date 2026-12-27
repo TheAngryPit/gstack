@@ -150,9 +150,10 @@ describe('version gate: changelog fragments', () => {
   });
 
   test('the workflow runs on every PR (no path filter), so a PR without a release file still proves its fragment', () => {
-    const workflow = Bun.YAML.parse(fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'version-gate.yml'), 'utf8')) as any;
+    const workflow = Bun.YAML.parse(fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'free-tests.yml'), 'utf8')) as any;
     expect(workflow.on.pull_request.paths).toBeUndefined();
     expect(workflow.on.pull_request.branches).toEqual(['main']);
+    expect(workflow.jobs['version-gate'].if).toBe("github.event_name == 'pull_request'");
   });
 });
 

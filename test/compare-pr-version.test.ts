@@ -69,15 +69,15 @@ describe('version gate: dependabot dependency-manifest exemption', () => {
   });
 
   test('the workflow passes the PR author and its changed-file list to the gate', () => {
-    const workflow = Bun.YAML.parse(fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'version-gate.yml'), 'utf8')) as any;
-    const step = workflow.jobs.check.steps.find((s: any) => s.name === 'Compare PR VERSION to next free slot');
+    const workflow = Bun.YAML.parse(fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'free-tests.yml'), 'utf8')) as any;
+    const step = workflow.jobs['version-gate'].steps.find((s: any) => s.name === 'Compare VERSION to queue');
     expect(step.env.PR_AUTHOR).toBe('${{ github.event.pull_request.user.login }}');
-    expect(step.env.GH_TOKEN).toBe('${{ secrets.GITHUB_TOKEN }}');
-    expect(step.run).toContain('pulls/${{ github.event.pull_request.number }}/files');
+    expect(step.env.GH_TOKEN).toBe('${{ github.token }}');
+    expect(step.run).toContain('pulls/$PR_NUMBER/files');
     expect(step.run).toContain('--paginate');
-    expect(step.run).toContain('then PR_CHANGED_FILES=""; fi');
+    expect(step.run).not.toContain('PR_CHANGED_FILES=""');
     expect(step.run).toContain('export PR_CHANGED_FILES');
-    expect(workflow.jobs.check.permissions).toEqual({ contents: 'read', 'pull-requests': 'read' });
+    expect(workflow.jobs['version-gate'].permissions).toEqual({ contents: 'read', 'pull-requests': 'read' });
   });
 });
 
@@ -361,15 +361,16 @@ describe('version gate: unstamped heads under a train policy', () => {
     });
   });
 
-  test('the workflow runs the gate from the merge commit with the base ref and head sha', () => {
-    const workflow = Bun.YAML.parse(fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'version-gate.yml'), 'utf8')) as any;
-    const steps = workflow.jobs.check.steps;
-    const gateCode = steps.find((s: any) => s.name === 'Checkout gate code (merge commit)');
-    expect(gateCode.with).toMatchObject({ ref: '${{ github.sha }}', path: '.version-gate', 'persist-credentials': false });
-    const step = steps.find((s: any) => s.name === 'Compare PR VERSION to next free slot');
-    expect(step.env.BASE_REF).toBe('${{ steps.versions.outputs.base_ref }}');
+  test('the fork workflow runs the gate from the PR head with the base ref and head sha', () => {
+    const workflow = Bun.YAML.parse(fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'free-tests.yml'), 'utf8')) as any;
+    const steps = workflow.jobs['version-gate'].steps;
+    const checkout = steps.find((s: any) => s.uses?.startsWith('actions/checkout@'));
+    expect(checkout.with).toMatchObject({ ref: '${{ github.event.pull_request.head.sha }}', 'persist-credentials': false });
+    const step = steps.find((s: any) => s.name === 'Compare VERSION to queue');
+    expect(step.env.BASE_REF).toBe('${{ github.event.pull_request.base.ref }}');
     expect(step.env.HEAD_SHA).toBe('${{ github.event.pull_request.head.sha }}');
-    expect(step.run).toContain('run .version-gate/scripts/compare-pr-version.ts');
+    expect(step.run).toContain('run scripts/compare-pr-version.ts');
+    expect(step.run).toContain('.offline == false and .complete == true');
   });
 
   test('the stamped version is base + the policy bump', () => {
