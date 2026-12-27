@@ -105,7 +105,8 @@ jobs:
           bun install --frozen-lockfile
           SMOKE_HOME="$RUNNER_TEMP/smoke-home"
           mkdir -p "$SMOKE_HOME"
-          export HOME="$SMOKE_HOME" USERPROFILE="$(cygpath -w "$SMOKE_HOME")"
+          USERPROFILE="$(cygpath -w "$SMOKE_HOME")"
+          export HOME="$SMOKE_HOME" USERPROFILE
           ./setup --host claude
           for skill in ship review browse; do
             output=$(timeout 120 "$HOME/.claude/skills/gstack/bin/gstack-skill-start" --skill "$skill" --model claude 2>&1 < /dev/null)
@@ -191,7 +192,8 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          export PR_VERSION="$(tr -d '[:space:]' < VERSION)"
+          PR_VERSION="$(tr -d '[:space:]' < VERSION)"
+          export PR_VERSION
           git fetch origin "$BASE_REF"
           base_version=$(bash .github/scripts/history-read.sh "origin/$BASE_REF" VERSION --absent 0.0.0.0 | tr -d '[:space:]')
           bump=$(bun run scripts/detect-bump.ts "$base_version" "$PR_VERSION")
