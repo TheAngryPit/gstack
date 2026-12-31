@@ -88,7 +88,7 @@ export const BRAIN_CACHE_ENTITIES: Record<string, BrainCacheEntity> = {
  *
  * Hard token budget per skill (validated by test/skill-preflight-budget.test.ts):
  *   - CEO/office-hours: 5 KB (richest context need)
- *   - eng/design/devex: 2 KB
+ *   - design/devex: 2 KB
  */
 export const SKILL_DIGEST_SUBSETS: Record<string, ReadonlyArray<string>> = {
   'office-hours': ['product', 'goals', 'user-profile', 'recent-decisions', 'salience'],

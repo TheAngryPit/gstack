@@ -47,7 +47,11 @@ assert.match(army, /`cross-cutting.md` relative to this section/);
 assert(!army.includes('$GSTACK_ROOT/review/specialists/'));
 assert.equal(read(reviewDir + 'cross-cutting.md'), readFileSync(join(import.meta.dir, '../../review/specialists/cross-cutting.md'), 'utf8'));
 const autoplan = read(base + '/workflows/gstack-autoplan/SKILL.md');
-assert.match(autoplan, /sessions_spawn/);
+assert.match(autoplan, /sections\/native-review\.md/);
+const autoplanReview = read(base + '/workflows/gstack-autoplan/sections/native-review.md');
+assert.match(autoplanReview, /sessions_spawn/);
+assert.match(autoplanReview, /sessions_yield/);
+assert.doesNotMatch(autoplanReview, /codex exec|claude -p/);
 assert.match(autoplan, /gstack-autoplan next --no-outside/);
 assert.doesNotMatch(autoplan, /gstack-autoplan run|DRIVER\.md|ExitPlanMode/);
 const ship = read(base + '/workflows/gstack-ship/SKILL.md');
@@ -59,6 +63,13 @@ for (const name of ['review', 'ship', 'codex', 'land-and-deploy']) {
 }
 assert.match(ship, /gstack-post pr-create/);
 assert.match(ship, /head must be the commit you tested/);
+assert.match(ship, /--sha <tested-sha>/);
+assert.match(ship, /A run that executed no tests isn't a pass/);
+assert.match(ship, /PR alone does not authorize a merge/);
+const eng = read(base + '/workflows/gstack-plan-eng-review/SKILL.md');
+assert(eng.includes('Keep unanswered choices pending'));
+assert(eng.indexOf('## Native review and test value') >= 0 && eng.indexOf('## Native review and test value') < eng.indexOf('## Finish'));
+assert.doesNotMatch(eng, /claude -p|codex exec/);
 assert.doesNotMatch(ship, /generated with (?:\[)?(?:claude code|openai codex)|co-authored-by: *(?:claude|codex)/i);
 assert.match(read(base + '/SKILL.md'), /attribution rules of the repository and the acting account/);
 assert.match(read(base + '/SKILL.md'), /Prefer available authorized native actions over shell instructions/);

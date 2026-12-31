@@ -99,7 +99,7 @@ sections. Read a section in full before doing its step; do not work from memory.
 ```bash
 _ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
 D="$HOME/.claude/skills/gstack/design/dist/design"
-[ ! -x "$D" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/design/dist/design" ] && D="$_ROOT/.claude/skills/gstack/design/dist/design"
+[ ! -d "$HOME/.claude/skills/gstack" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/design/dist/design" ] && D="$_ROOT/.claude/skills/gstack/design/dist/design"
 _DS=$("$HOME/.claude/skills/gstack/bin/gstack-paths" --get GSTACK_STATE_ROOT 2>/dev/null); _DC=${_DS:+$_DS/design-ready}; _DK=$(ls -diL "$D" 2>/dev/null)
 _dt() { if command -v gtimeout >/dev/null; then gtimeout 10 "$@"; elif command -v timeout >/dev/null; then timeout 10 "$@"
 elif command -v perl >/dev/null; then perl -e 'alarm(shift);exec(@ARGV)' 10 "$@"; else return 125; fi; }
@@ -618,12 +618,7 @@ If standalone, offer next steps via AskUserQuestion:
 
 ## Important Rules
 
-1. **Use the configured state root.** All design artifacts go to
-   `$GSTACK_STATE_ROOT/projects/$SLUG/designs/`, even when that root is temporary.
-   Do not substitute `.context/`, `docs/designs/`, or an arbitrary `/tmp/` path. See DESIGN_SETUP above.
-2. **Show variants inline before opening the board.** The user should see designs
+1. **Show variants inline before opening the board.** The user should see designs
    immediately in their terminal. The browser board is for detailed feedback.
-3. **Confirm feedback before saving.** Always summarize what you understood and verify.
-4. **Taste memory is automatic.** Prior approved designs inform new generations by default.
-5. **Two rounds max on context gathering.** Don't over-interrogate. Proceed with assumptions.
-6. **DESIGN.md is the default constraint.** Unless the user says otherwise.
+2. **Taste memory is automatic.** Prior approved designs inform new generations by default.
+3. **DESIGN.md is the default constraint.** Unless the user says otherwise.

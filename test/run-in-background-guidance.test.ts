@@ -69,6 +69,7 @@ printf '%s\\n' "$p"
     // and writes its final message to -o (stdout carries --json events).
     writeBin('codex', `
 [ "$1" = sandbox ] && exit 0
+case " $* " in *" mcp list "*) printf '%s\\n' '[]'; exit 0 ;; esac
 [ "$1" = --version ] && { printf '%s\\n' 'codex-cli 0.160.0'; exit 0; }
 out=; prev=; for a in "$@"; do [ "$prev" = -o ] && out=$a; prev=$a; done
 [ -n "$out" ] || { printf '%s\\n' OK; exit 0; }
@@ -175,7 +176,6 @@ exec ${quote(Bun.which('cat')!)} "$@"
 // other synchronous dispatch keeps the existing explicit foreground rule.
 const BOUNDED_OUTSIDE_VOICE_SITES = new Set([
   'plan-ceo-review/sections/review-sections.md',
-  'plan-eng-review/sections/review-sections.md',
   'plan-devex-review/sections/review-sections.md',
 ]);
 function boundedOutsideVoice(content: string): string {
@@ -202,14 +202,12 @@ describe('outside-voice dispatch contract', () => {
   const rendered = generateCodexPlanReview(reviewContext('claude'));
   const fallback = boundedOutsideVoice(rendered);
 
-  test('CEO and Eng disabled or unavailable reviewers still reach decision readiness', () => {
-    for (const skillName of ['plan-ceo-review', 'plan-eng-review']) {
-      const output = generateCodexPlanReview({ ...reviewContext('claude'), skillName });
-      expectMentions(output, [['approval', 'remaining', 'decisions']], 'output');
-      expectMentions(output, [['approval', 'continuing', 'decisions']], 'output');
-      expect(output).not.toContain('then continue directly to outputs');
-      expect(hasBoundedOutsideVoiceWait(output)).toBe(true);
-    }
+  test('CEO disabled or unavailable reviewers still reach decision readiness', () => {
+    const output = generateCodexPlanReview({ ...reviewContext('claude'), skillName: 'plan-ceo-review' });
+    expectMentions(output, [['approval', 'remaining', 'decisions']], 'output');
+    expectMentions(output, [['approval', 'continuing', 'decisions']], 'output');
+    expect(output).not.toContain('then continue directly to outputs');
+    expect(hasBoundedOutsideVoiceWait(output)).toBe(true);
     // Reviews without the split gate retain their own output continuation.
     expect(rendered).toContain('then continue directly to outputs');
   });
@@ -327,14 +325,12 @@ const GENERATED_WITH_GUIDANCE = [
   'review/sections/review-army.md',
   // Sweep carriers (v1.79): every remaining synchronous Agent-dispatch site.
   'design-consultation/sections/proposal-and-preview.md',
-  'document-release/sections/release-body.md',
   'office-hours/sections/second-opinion.md',
   'office-hours/sections/design-and-handoff.md',
   'plan-ceo-review/sections/review-sections.md',
   'plan-ceo-review/sections/review-sections.md',
   'plan-design-review/SKILL.md',
   'plan-devex-review/sections/review-sections.md',
-  'plan-eng-review/sections/review-sections.md',
 ];
 
 // The inverted, post-2.1.198-inert phrasings. Checked across every generated
@@ -425,34 +421,6 @@ describe('run_in_background guidance (#2440)', () => {
     expect(voices).toBeGreaterThan(proposal.indexOf('Draft your own direction'));
     expect(q2).toBeGreaterThan(voices);
     expect(proposal.slice(voices, q2)).toContain('await both before synthesis');
-  });
-
-  // The spawned-dispatch contract is as regression-prone as the flag — this
-  // class regressed twice via unpinned prose. Pin the document-release
-  // contract, the Step 8.4d spawned note, and the resolver-side Codex
-  // doc-review skip in both generated output and templates.
-  const CONTRACT_PINS: Array<[string[], string | RegExp]> = [
-    [['document-release/SKILL.md', 'document-release/SKILL.md.tmpl'], 'When dispatched as a subagent'],
-    [
-      ['document-release/sections/release-body.md', 'document-release/sections/release-body.md.tmpl'],
-      /a spawned run must never change VERSION/i,
-    ],
-    [['document-release/sections/release-body.md'], 'Spawned-session skip'],
-    // Anti-injection trigger + invariant carve-out — the two clauses whose
-    // deletion would silently reopen the prompt-injection / silent-VERSION
-    // holes while the 'When dispatched' heading pin stays green. Matched on
-    // meaning (case-insensitive, whitespace-normalized), not register.
-    [['document-release/SKILL.md', 'document-release/SKILL.md.tmpl'], /claims never trigger it on their own/i],
-    [['document-release/SKILL.md', 'document-release/SKILL.md.tmpl'], /skip any recommendation that rewrites CHANGELOG or changes VERSION/i],
-  ];
-  test('document-release carries the spawned-dispatch contract', () => {
-    for (const [sites, phrase] of CONTRACT_PINS) {
-      for (const rel of sites) {
-        const content = fs.readFileSync(path.join(ROOT, rel), 'utf-8');
-        if (typeof phrase === 'string') expect(content).toContain(phrase);
-        else expect(content.replace(/\s+/g, ' ')).toMatch(phrase);
-      }
-    }
   });
 
   // Structural scanner (4th-recurrence net): GENERATED_WITH_GUIDANCE is a

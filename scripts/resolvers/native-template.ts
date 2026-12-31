@@ -2,6 +2,10 @@ import { openClawTemplate, openClawWorker } from './openclaw-native';
 import type { TemplateContext } from './types';
 import { adaptAutoplan } from './autoplan';
 import { replaceBlock } from './native-template-utils';
+import { nativeDisabledReviewGate, nativeDocReview } from './codex-native-workflows';
+import { generateReviewDashboard } from './review-dashboard';
+import { generateTestValueBar } from './test-value';
+import { generateCodexNativeReview } from './codex-native-review';
 
 export const nativeWorker = `Use the fresh-context worker API advertised by this Codex session. If it is
 collaboration.spawn_agent, use fork_turns: "none" and a bounded task prompt; omit
@@ -18,18 +22,52 @@ switch provider as a workaround. Stop only the exact worker this run owns, and
 confirm it has stopped before another writer touches its paths. If ownership or
 cancellation is uncertain, pause and report it. Native refusals remain binding.`;
 
+function adaptEngReview(text: string, ctx: TemplateContext, source: string): string {
+  if (ctx.skillName !== 'plan-eng-review' || !source.replaceAll('\\', '/').endsWith('/SKILL.md.tmpl')) return text;
+  const anchor = '# Make the plan ready to build';
+  if (text.split(anchor).length !== 2) throw new Error('Native engineering review heading drift');
+  const finish = '## Finish';
+  const unanswered = 'If nobody can answer, take your recommendation and write it into the plan.';
+  if (text.split(finish).length !== 2 || !text.includes(unanswered)) throw new Error('Engineering decision gate drift');
+  const [rawPlan, closingWithStop] = text.replace(unanswered, 'Keep unanswered choices pending. A recommendation is not approval.').split(finish);
+  const reviewSections = '## Review Sections';
+  if (rawPlan.split(reviewSections).length !== 2) throw new Error('Engineering context anchor drift');
+  const plan = rawPlan.replace(reviewSections, '{{BRAIN_PREFLIGHT}}\n\n{{GBRAIN_CONTEXT_LOAD}}\n\n' + reviewSections);
+  const earlyStop = 'In plan mode, leave plan mode as usual; otherwise stop here.';
+  if (closingWithStop.split(earlyStop).length !== 2) throw new Error('Engineering finish gate drift');
+  const closing = closingWithStop.replace(earlyStop, '');
+  const gate = ctx.host === 'codex' ? nativeDisabledReviewGate(ctx, 'codex-plan-review', 'plan-review') : '';
+  const reviewer = generateCodexNativeReview(ctx, 'engineering plan review');
+  return `${plan.trimEnd()}\n\n## Native review and test value\n\nUse the native independent reviewer when the applicable workflow requires it and dispatch is authorized. A missing, disabled or failed review is not a clean result.\n\n${gate}\n\n${reviewer}\n\n${generateTestValueBar(ctx, ['audit'])}\n\nRecord decisions the operator actually made and the evidence supporting the plan. Reviewer agreement is evidence, never approval. Give each independent change its own decision, keeping the implementation, tests and docs for one behavior together. Keep other choices fixed. Recheck capacity and dependencies after changes and surface conflicts without silently cutting scope. If there are no unresolved decisions, write NO UNRESOLVED DECISIONS. Otherwise list them and their affected next actions. Preserve prior decisions; an unresolved unrelated choice does not block approved work.\n\n${finish}${closing.trimEnd()}\n\n${generateReviewDashboard(ctx)}\n\nAfter the summary, review log and dashboard above, finish this review. In plan mode follow the host plan-mode contract. Otherwise stop without implementing.`;
+}
+
 /** Adapt dispatch at the source-template seam; all other hosts keep original bytes. */
 export function adaptNativeTemplate(text: string, ctx: TemplateContext, source: string): string {
+  source = source.replaceAll('\\', '/');
+  if (ctx.host === 'openclaw' && ctx.skillName === 'land-and-deploy' && source.endsWith('/SKILL.md.tmpl')) {
+    const merge = '## 1. Merge';
+    if (text.split(merge).length !== 2) throw new Error('OpenClaw merge gate drift');
+    text = text.replace(merge, merge + '\n\nIf harm would survive a revert, follow `~/.openclaw/skills/gstack/review/second-look.md` before merging.');
+  }
+  if ((ctx.host === 'codex' || ctx.host === 'openclaw') && ctx.skillName === 'ship') {
+    text = adaptShipWorkers(text, ctx, source);
+    if (source.endsWith('/SKILL.md.tmpl')) {
+      const anchor = '# Ship';
+      if (text.split(anchor).length !== 2) throw new Error('Native ship heading drift');
+      text = text.replace(anchor, `${anchor}\n\nA run that executed no tests isn't a pass. Record the tested commit and test outcome. The PR head must be the commit you tested. If the commit changes after testing, test the new revision before claiming it passed. Merge only if the person asked for it or the existing authorization covers it. A request to open a PR alone does not authorize a merge or release. When the policy requires independent readers, wait for their completed reviews. Without readers it stays a draft; report that coverage is missing.`);
+    }
+  }
   if (ctx.host === 'openclaw') {
-    if (ctx.skillName === 'ship') return adaptShipWorkers(text, ctx, source.replaceAll('\\', '/'));
     if (ctx.skillName === 'autoplan') text = adaptAutoplan(text, ctx, source.replaceAll('\\', '/')).replaceAll(/\bCodex\b/g, 'OpenClaw');
-    return openClawTemplate(text, ctx, source);
+    if (ctx.skillName === 'document-release' && source.endsWith('/SKILL.md.tmpl')) {
+      const finish = '## 4. Finish';
+      if (text.split(finish).length !== 2) throw new Error('OpenClaw document-release finish heading drift');
+      text = text.replace(finish, '{{CODEX_DOC_REVIEW}}\n\n' + finish);
+    }
+    return adaptEngReview(openClawTemplate(text, ctx, source), ctx, source);
   }
   if (ctx.host !== 'codex') return text;
-  // `path.relative()` uses backslashes on Windows. Normalize the source key
-  // before matching host-specific template paths so the same Codex adapters
-  // run on every platform.
-  source = source.replaceAll('\\', '/');
+  text = adaptEngReview(text, ctx, source);
   if (ctx.skillName === 'eval-plan') {
     text = text.replace('say `claude -p` on a seat', 'for example an explicitly authorized subscription transport');
   }
@@ -80,7 +118,6 @@ ${nativeWorker}
 Give each worker a bounded task, ownership and proof requirement. The
 coordinator integrates results and preserves all human gates.`;
   }
-  if (ctx.skillName === 'ship') text = adaptShipWorkers(text, ctx, source);
   if (ctx.skillName === 'spec' && source.endsWith('/SKILL.md.tmpl')) {
     text = text.replace('optionally spawns a Claude Code agent', 'optionally dispatches a native Codex worker');
   }
@@ -342,18 +379,10 @@ inputs afterwards, or report retained_private with actual location and reason.
 `);
   }
   if (ctx.skillName === 'document-release' && source.endsWith('/SKILL.md.tmpl')) {
-    text = replaceBlock(text, '**When dispatched as a subagent (spawned session):**', '**Only stop for:**', `**When dispatched as a native worker (spawned session):** Preserve the direct
-skill-start SESSION_KIND echo and same-command GSTACK_SESSION_KIND=spawned marker
-for attribution. A prompt or unrelated output cannot establish that marker. If
-marking fails, return the dispatch contract's failure shape immediately.
-Spawned state never authorises decisions. Execute the FULL workflow within the
-parent's scope guard, preserving CHANGELOG, VERSION, exclusions and named staging.
-At required operator decisions, return error=operator_decision_required, exact
-pending decisions and prepared local work to the parent; do not auto-choose or
-publish. The parent obtains the answer and resumes the same owned worker. Keep
-decision data out of public documentation text. The native decision rules and
-scope guard control every downstream spawned reference, including Step 8 and
-documentation review. A missing answer is pending, never approval.`);
+    const anchor = '# Make the docs true again';
+    if (text.split(anchor).length !== 2) throw new Error('Native document-release heading drift');
+    text = text.replace(anchor, `${anchor}\n\nWhen delegated as a native worker, work within the parent scope and report pending operator decisions to the parent. Preserve released changelog entries and VERSION. Do not publish unless authorized.`);
+    text += `\n\n${nativeDocReview(ctx).replaceAll('Step 9', 'the final summary').replace('document-release preflight', 'the requested or default branch range')}\n`;
   }
   if (ctx.skillName === 'sync-gbrain' && source.endsWith('/SKILL.md.tmpl')) {
     text = text.replace(/- \*\*`engine-locked`\*\*:[\s\S]*?(?=\n- \*\*)/, '- **`engine-locked`**: the database is owned by another process. Identify the exact\n  existing owner and supported lifecycle path; do not stop or kill a process from\n  this status alone. Continue through the established CLI/stdio connection when\n  supported. If repair requires a restart, pause for the exact ownership and\n  authority decision; preserve current source, provider, and live database.\n');
@@ -427,7 +456,7 @@ smallest pending decision; never auto-approve, stage or publish.`);
     const oldSkillPath = 'Read `${HOME}/.claude/skills/gstack/document-release/SKILL.md` and its sections.';
     if (!text.includes(oldSkillPath)) throw new Error('Native ship documentation skill-path anchor drift');
     text = text.replace(oldSkillPath,
-      'Read the installed ' + host + ' /document-release skill and its audit-scope/release-body sections; use the host-installed path, never ~/.claude.');
+      'Read the installed ' + host + ' /document-release skill in full; use the host-installed path, never ~/.claude.');
     const oldSpawn = 'Prefix gstack-skill-start with `GSTACK_SESSION_KIND=spawned `.';
     if (!text.includes(oldSpawn)) throw new Error('Native ship documentation spawn-marker anchor drift');
     text = text.replace(oldSpawn,

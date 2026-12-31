@@ -23,6 +23,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { runGeneration } from '../scripts/gen-skill-docs';
+import { RETIRED_SKILLS } from '../scripts/discover-skills';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-codex-rm-'));
 const renderDir = path.join(tmp, 'render');
@@ -108,21 +109,68 @@ describe('forcedRm follows Codex 0.170 is_dangerous_command', () => {
 });
 
 describe('Codex renders contain no forced rm', () => {
-  test('every shell fence and inline code span of every Codex render file', () => {
-    const root = path.join(renderDir, '.agents', 'skills');
+  function scan(root: string): { fenceCount: number; problems: string[] } {
     const files = renderedDocs(root);
-    expect(files.length).toBeGreaterThan(100);
     let fenceCount = 0;
     const problems: string[] = [];
     for (const file of files) {
-      const rel = path.relative(root, file);
+      const rel = path.relative(root, file).split(path.sep).join('/');
       const { fences, spans } = shellText(fs.readFileSync(file, 'utf8'));
       fenceCount += fences.length;
       for (const f of fences) for (const hit of forcedRm(f.body)) problems.push(rel + ':' + f.line + ' fence: ' + hit);
-      if (GUARD_DOCS.has(rel.split(path.sep)[0])) continue;
+      if (GUARD_DOCS.has(rel.split('/')[0])) continue;
       for (const s of spans) for (const hit of forcedRm(s.body)) problems.push(rel + ':' + s.line + ' inline: ' + hit);
     }
-    expect(fenceCount).toBeGreaterThan(700);
+    return { fenceCount, problems };
+  }
+
+  test('every shell fence and inline code span of every Codex render file', () => {
+    const root = path.join(renderDir, '.agents', 'skills');
+    const files = renderedDocs(root);
+    const sourceRoot = path.resolve(import.meta.dir, '..');
+    const skillDirs = fs.readdirSync(sourceRoot, { withFileTypes: true })
+      .filter(e => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules' && e.name !== 'codex'
+        && !RETIRED_SKILLS.includes(e.name) && fs.existsSync(path.join(sourceRoot, e.name, 'SKILL.md.tmpl')));
+    const installName = (name: string) => name.startsWith('gstack-') ? name : `gstack-${name}`;
+    const expected = skillDirs.map(e => installName(e.name) + '/SKILL.md');
+    for (const entry of skillDirs) {
+      const dir = path.join(sourceRoot, entry.name, 'sections');
+      if (!fs.existsSync(dir)) continue;
+      for (const section of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (section.isFile() && section.name.endsWith('.md.tmpl'))
+          expected.push(installName(entry.name) + '/sections/' + section.name.slice(0, -5));
+      }
+    }
+    expected.push('gstack/SKILL.md');
+    const actual = files.map(file => path.relative(root, file).split(path.sep).join('/'));
+    expect(files.length).toBeGreaterThan(100);
+    for (const file of expected) expect(actual, `missing rendered source ${file}`).toContain(file);
+    const { fenceCount, problems } = scan(root);
+    expect(fenceCount).toBeGreaterThan(0);
     expect(problems).toEqual([]);
+  });
+
+  test('detects a planted forced removal in a generated skill', () => {
+    const root = path.join(renderDir, '.agents', 'skills');
+    const file = path.join(root, 'gstack-review', 'SKILL.md');
+    const original = fs.readFileSync(file, 'utf8');
+    try {
+      fs.writeFileSync(file, original + '\n```bash\nrm -rf /tmp/unsafe-fixture\n```\n');
+      expect(scan(root).problems.some(hit => hit.includes('gstack-review') && hit.includes('rm -rf /tmp/unsafe-fixture'))).toBe(true);
+    } finally {
+      fs.writeFileSync(file, original);
+    }
+  });
+
+  test('detects a planted forced removal in a generated section', () => {
+    const root = path.join(renderDir, '.agents', 'skills');
+    const file = path.join(root, 'gstack-review', 'sections', 'review-army.md');
+    const original = fs.readFileSync(file, 'utf8');
+    try {
+      fs.writeFileSync(file, original + '\nRun `rm -f /tmp/unsafe-section` here.\n');
+      expect(scan(root).problems.some(hit => hit.includes('gstack-review/sections/review-army.md') && hit.includes('rm -f /tmp/unsafe-section'))).toBe(true);
+    } finally {
+      fs.writeFileSync(file, original);
+    }
   });
 });

@@ -13,9 +13,9 @@
  *
  * Brain-aware planning (T4 / v1.48 plan): adds two resolvers powered by
  * the bin/gstack-brain-cache CLI and scripts/brain-cache-spec.ts. The new
- * resolvers fire only for the 5 planning skills registered in
- * SKILL_DIGEST_SUBSETS (office-hours, plan-ceo-review, plan-eng-review,
- * plan-design-review, plan-devex-review).
+ * resolvers fire only for the 4 planning skills registered in
+ * SKILL_DIGEST_SUBSETS (office-hours, plan-ceo-review, plan-design-review,
+ * plan-devex-review).
  */
 import type { TemplateContext } from './types';
 import {
@@ -40,7 +40,6 @@ interface SkillSaveMeta {
 const skillSaveMap: Record<string, SkillSaveMeta> = {
   'office-hours':         { slugPrefix: 'office-hours',    title: 'Office Hours',    tag: 'design-doc' },
   'plan-ceo-review':      { slugPrefix: 'ceo-plans',       title: 'CEO Plan',        tag: 'ceo-plan' },
-  'plan-eng-review':      { slugPrefix: 'eng-reviews',     title: 'Eng Review',      tag: 'eng-review' },
   'plan-design-review':   { slugPrefix: 'design-reviews',  title: 'Design Review',   tag: 'design-review' },
   'plan-devex-review':    { slugPrefix: 'devex-reviews',   title: 'Devex Review',    tag: 'devex-review' },
   'retro':                { slugPrefix: 'retros',          title: 'Retro',           tag: 'retro' },
@@ -124,8 +123,7 @@ existing source and privacy boundaries. Enabling enrichment does not authorize
 automatic output writes or person/organization stub creation. Without task-scoped
 authorization keep the result local. If the caller rejects the binding or fails,
 report the unsaved result; do not retry against another brain.`;
-  // gbrain v0.18+ uses `gbrain put <slug>` (NOT the deprecated `put_page`
-  // MCP op). Compressed in v1.50.0.0: the inline heredoc + entity-stub +
+  // Pages are saved with bin/gstack-gbrain for non-Codex hosts. The inline heredoc + entity-stub +
   // throttle + backlink prose moved to docs/gbrain-write-surfaces.md
   // §Save Template, which the agent reads on demand when it actually
   // saves. The compact pointer keeps non-gbrain users' token overhead
@@ -140,7 +138,8 @@ report the unsaved result; do not retry against another brain.`;
 
 If the skill output is worth preserving, write the page (frontmatter + markdown)
 into a private file with your file-write tool and run
-\`gbrain put "<slug>" --source default < "<page-file>"\`. Full template (frontmatter
+\`${ctx.paths.binDir}/gstack-gbrain put "<slug>" --source default < "<page-file>"\`. On failure keep the
+file and go on: no retry, no other way to save. Full template (frontmatter
 shape, entity stubs, throttle handling): see \`docs/gbrain-write-surfaces.md\` §Save Template.`;
   }
 
@@ -154,12 +153,12 @@ repo root, write the page into the printed file with your file-write tool
 then markdown body), then:
 
 \`\`\`bash
-gbrain put "${meta.slugPrefix}/<feature-slug>" --source default < "<page-file>" && rm "<page-file>"
+${ctx.paths.binDir}/gstack-gbrain put "${meta.slugPrefix}/<feature-slug>" --source default < "<page-file>" && rm "<page-file>"
 \`\`\`
 
-Read the saved page back before claiming persistence. Then create stub pages for
-person/org entities. Non-zero exit (throttle included) is transient: don't retry
-inline. Full template + read-back: \`docs/gbrain-write-surfaces.md\` §Save Template.`;
+Read the saved page back before claiming persistence. Save person/org stub pages
+the same way. On failure keep the file and go on: no retry, no other way to save.
+Template: \`docs/gbrain-write-surfaces.md\` §Save Template.`;
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -216,7 +215,7 @@ export function generateBrainPreflight(ctx: TemplateContext): string {
 
   return `## Brain Context (preflight)
 
-${ctx.skillName === 'plan-eng-review' ? 'After the Scope gate, before later review questions, load the brain\'s structured context' : 'Before asking any clarifying questions, load the brain\'s structured context'}
+Before asking any clarifying questions, load the brain's structured context
 for this project. The cache layer handles staleness, refresh, and stale-but-
 usable fallback automatically. Skip questions whose answers are already
 present in the loaded context; ground recommendations in what the brain

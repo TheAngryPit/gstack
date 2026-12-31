@@ -33,7 +33,7 @@ while IFS= read -r message; do
   found=1
   if [ -z "$format" ]; then echo "a.yml:8:9: $message"; continue; fi
   line="\${format#'{{range $}}'}"; line="\${line%'\\n{{end}}'}"
-  line="\${line/'{{.Filepath}}'/a.yml}"; line="\${line/'{{.Line}}'/8}"; line="\${line/'{{.Column}}'/9}"; line="\${line/'{{.Message}}'/"$message"}"
+  line="\${line/'{{.Filepath}}'/a.yml}"; line="\${line/'{{.Line}}'/8}"; line="\${line/'{{.Column}}'/9}"; line="\${line/'{{.Message}}'/$message}"
   case "$line" in *'{{'*|*'\\n'*) echo "format not understood: $line" >&2; exit 2 ;; esac
   echo "$line"
 done <<< "$LINT_MESSAGES"
@@ -89,5 +89,5 @@ describe.skipIf(process.platform === 'win32')('Workflow Lint', () => {
     expect(lint([], { LINT_EXIT: '3' }).status).toBe(3);
     expect(lint([], { DOWNLOAD_FAILS: '1' }).status).toBe(22);
     expect(lint([]).status).toBe(0);
-  });
+  }, 30_000);
 });

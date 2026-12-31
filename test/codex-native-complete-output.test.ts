@@ -121,7 +121,7 @@ describe('complete native Codex output', () => {
       "A run that executed no tests isn't a pass", 'gstack-ship-release push',
       '--sha <tested-sha>', 'Never go around it', 'gstack-post pr-create',
       '$GSTACK_ROOT/review/second-look.md', 'Without readers it stays a draft',
-      'head must be the commit you tested', 'Merge only if the person asked for it',
+      'If the commit changes after testing, test the new revision before claiming it passed', 'Merge only if the person asked for it',
       'gstack-land-check', '--match-head-commit <sha>',
     ]) expect(ship).toContain(criterion);
     expect(ship).not.toContain('auto-choose the RECOMMENDED option');

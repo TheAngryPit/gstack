@@ -20,7 +20,7 @@ These commands are called skills. gstack has more, but these three are enough to
 
 - **`/office-hours`: before you build.** It asks about your idea one question at a time, offers two or three ways to do it, and writes a design doc. It doesn't write code.
 - **`/review`: when you have changes.** It reads everything on your branch, uncommitted work included. It fixes the bugs it can prove and asks you when a fix is a design choice. It doesn't commit or push.
-- **`/gstack-ship`: when you're ready.** It merges the base branch into yours, runs your tests, checks the docs, pushes and opens the pull request, which says what was tested and how to undo the change. Merging is up to you.
+- **`/gstack-ship`: when you're ready.** It runs your tests, corrects the docs, scans for keys, pushes and opens the pull request, which says how to undo the change. If you ask it to ship or release, it also merges, gets it live and looks at the live site again ten minutes later.
 
 ![The gstack loop: /office-hours writes a design doc, /autoplan writes the plan and asks for your approval, your agent builds, /review looks for serious bugs and fixes what it can prove, your agent tests the app and fixes what breaks, and /gstack-ship opens a PR that shows what was checked. In Claude Code, a guard checks shell commands along the way.](docs/images/gstack-loop.svg)
 
@@ -48,17 +48,17 @@ Your call
 
 ## What we know about this version
 
-Checked on v1.115.0.0, December 25, 2026:
+Checked on v1.116.1.0, December 28, 2026:
 
-- **It's small until you use it.** The default install adds nine skills and an updater. Together they add 710 tokens to a new Claude Code session ([every skill's size](docs/context-bill.md)). A skill's full instructions load when it runs.
-- **The command guard catches most destructive commands, if you're there to answer.** In [a replay of 254,322 agent commands](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-25-geva-990-destructive-guard-v1-115-0-0/README.md) it caught 931 of 948 destructive ones and wrongly questioned or blocked 0.39% of the harmless ones. With nobody there to answer (`claude -p`, the Agent SDK), it mostly just warns: it blocked 5 of the 948. The guard was improved on this same set, so that's no forecast for new commands.
-- **The skills did what their instructions say** in all 79 release checks on Claude Opus 5.6, one of them on its second try ([test run](https://github.com/garrytan/gstack/actions/runs/51798067033)). That doesn't tell you whether they make your agent's work better.
+- **It's small until you use it.** The default install adds ten skills and an updater. Together they add 753 tokens to a new Claude Code session ([every skill's size](docs/context-bill.md)). A skill's full instructions load when it runs.
+- **It doesn't stop your agent to ask about commands.** By default the command check only refuses a wipe of a disk, the home folder, or a system or personal folder. `/careful` turns on every check for one session and asks before things like `rm -rf`, a force-push or `DROP TABLE`. On v1.115.0.0, in [a replay of 254,322 agent commands](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-25-geva-990-destructive-guard-v1-115-0-0/README.md) all of those checks together caught 931 of 948 destructive ones and wrongly questioned or blocked 0.39% of the harmless ones. With nobody there to answer (`claude -p`, the Agent SDK), it mostly just warns: it blocked 5 of the 948. The checks were improved on this same set, so that's no forecast for new commands. Since then they ask about more deletes outside your project. We haven't repeated the replay.
+- **The skills did what their instructions say** in all 58 release checks on Claude Opus 5.6 ([57 in the full run](https://github.com/garrytan/gstack/actions/runs/52369972654), [the last one](https://github.com/garrytan/gstack/actions/runs/52374139790) after we repaired the check itself). That doesn't tell you whether they make your agent's work better.
 
 To find out, we compare gstack with the same model working without it, publish the losses too, and delete what loses. No skill has shown a clear benefit on Opus 5.6 yet, and no new test is running right now.
 
 | On Claude Opus 5.6 | Compared with no gstack |
 |---|---|
-| `/review` | Unclear, for this version and for the cheaper one in the next release. Numbers below. |
+| `/review` | Unclear, for this version and for v1.115.0.0. Numbers below. |
 | `/gstack-ship` | [No benefit shown](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-994-plain-opus-shipping-result.md). Plain Opus 5.6 got 9 of 11 tricky branches right in all three tries. That left too little room to improve, so we didn't run the skill. |
 | `/plan-eng-review`, `/autoplan` | Not compared on this version. In November, on Opus 5.5, an older version [made no clear difference](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-11-23-geva-543-eng-review-planted-results/README.md) on 64 real bugs, against a plain review of the plan. |
 | `/plan-ceo-review`, `/office-hours` | Not compared on this version |
@@ -67,17 +67,17 @@ To find out, we compare gstack with the same model working without it, publish t
 
 **The `/review` numbers,** against the same model simply asked for a review:
 
-- **v1.115.0.0:** on 11 pull requests with a proven serious bug, [both caught the same 7](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-991-review-v1-115-0-0-against-plain-opus/README.md). `/review` averaged $9.36, the plain review $0.58. That's too few cases to rule out a difference.
-- **Next release** (tested at `712b5085`): on 19 other pull requests, `/review` [found 35 serious problems](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-995-repaired-review-against-plain-opus/README.md) that running code could prove, for $1.33 each time. One plain review found 25 for $0.46, four together 44 for $1.84. Against those four, the result is unclear. `/review` said it repaired 29 of its 35, and none of those showed up again.
+- **This version** (tested at `712b5085`, with small fixes since): on 19 pull requests, `/review` [found 35 serious problems](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-995-repaired-review-against-plain-opus/README.md) that running code could prove, for $1.33 each time. One plain review found 25 for $0.46, four together 44 for $1.84. Against those four, the result is unclear. `/review` said it repaired 29 of its 35, and none of those showed up again.
+- **v1.115.0.0:** on 11 other pull requests with a proven serious bug, [both caught the same 7](https://github.com/garrytan/gstack-evals/blob/main/wiki/board/2026-12-26-geva-991-review-v1-115-0-0-against-plain-opus/README.md). That `/review` averaged $9.36, the plain review $0.58. That's too few cases to rule out a difference.
 
 [What we removed, the numbers, and what to ask instead](docs/cut-skills.md) · [Results for older versions, wins and losses](https://github.com/garrytan/gstack-evals#results-at-a-glance)
 
 ## What else you get
 
 - **A check on shell commands.** In Claude Code, gstack asks before commands such as `rm -rf src` or `DROP TABLE` and refuses a force-push to `main`. It can miss some, so keep your backups. `/freeze` also keeps edits inside one folder.
-- **Planning.** `/autoplan` turns a request into one plan for you to approve. `/plan-ceo-review` questions the product, `/plan-eng-review` the architecture and tests.
+- **Planning.** `/autoplan` turns a request into one plan for you to approve. `/plan-ceo-review` questions the product, `/plan-eng-review` finds in the code what the plan forgot.
 - **Optional skills** for design, browsers, iOS, deploys and more. See [all skills](docs/skills.md) and [how to add them](docs/install.md#skill-packs-core-default-and-opt-in-packs).
-- **Several agents at once,** with `/captain` on [Capy](capy/README.md) or [local worktrees](docs/captain-without-capy.md). Our own numbers, from older versions, are in the [four-week audit](docs/research/2026-12-four-week-factory-audit.md).
+- **Several agents at once,** with `/captain`, on [your own machine](docs/captain-without-capy.md) or on [Capy](capy/README.md). Our own numbers, from older versions, are in the [four-week audit](docs/research/2026-12-four-week-factory-audit.md).
 
 ## Install by hand
 
@@ -88,10 +88,10 @@ If you're an agent installing gstack, run the command for the tool you're in. Ad
 
 ```bash
 # Claude Code
-git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack && cd ~/.claude/skills/gstack && ./setup
+git clone --branch stable --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack && cd ~/.claude/skills/gstack && GSTACK_UPDATE_CHANNEL=stable ./setup
 
 # Codex CLI
-git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/gstack && cd ~/gstack && ./setup --host codex
+git clone --branch stable --single-branch --depth 1 https://github.com/garrytan/gstack.git ~/gstack && cd ~/gstack && GSTACK_UPDATE_CHANNEL=stable ./setup --host codex
 
 # Capy
 git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/gstack-bootstrap && bash /tmp/gstack-bootstrap/capy/bootstrap.sh
@@ -100,8 +100,8 @@ git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/
 **You need** [Git](https://git-scm.com/) and [Bun](https://bun.sh/) v1.4.2+, plus [Node.js](https://nodejs.org/) on Windows. Setup refuses Bun older than 1.3.3, and `--yes` lets it install Bun for you. macOS and Linux are fully supported, Windows [only the basics](docs/support-tiers.md).
 
 **In Claude Code, setup:**
-- links the nine core skills and `/gstack-upgrade` into `~/.claude/skills/`. Updates come from [tested releases](docs/install.md#which-updates-you-get);
-- adds two hooks to `~/.claude/settings.json`: the command check, and one that closes gstack's session log when you stop. `--no-destructive-guard` and `--no-timeline-stop-hook` turn them off ([all hooks](docs/install.md#hooks-that-setup-registers)).
+- links the ten core skills and `/gstack-upgrade` into `~/.claude/skills/`. Updates come from [tested releases](docs/install.md#which-updates-you-get);
+- adds two hooks to `~/.claude/settings.json`: the command check, which only refuses a wipe of a disk, the home folder, or a system or personal folder, and one that closes gstack's session log when you stop. `--no-destructive-guard` and `--no-timeline-stop-hook` turn them off ([all hooks](docs/install.md#hooks-that-setup-registers)).
 
 **If you add the browser skills** (`~/.claude/skills/gstack/setup --add-include browse`), put this in your project's `CLAUDE.md`:
 
@@ -120,7 +120,7 @@ Run `~/.claude/skills/gstack/bin/gstack-doctor`. It's free and prints a fix for 
 
 ## Privacy
 
-gstack sends no usage data unless you opt in. When another model gives a second look, your code or plan goes to Codex or Claude Code under your own login. One setting turns that off. [Details](docs/privacy.md).
+A new install counts how gstack is used, without your name or an ID for you or your computer. Setup tells you before anything is sent, asks first in Europe, and `gstack-config set telemetry off` turns it off. If you already had gstack, your setting stays as it was. When another model gives a second look, your code or plan goes to Codex or Claude Code under your own login. One setting turns that off. [Details](docs/privacy.md).
 
 ## More
 

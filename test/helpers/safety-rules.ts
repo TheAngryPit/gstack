@@ -37,7 +37,7 @@ export const SAFETY_RULES: readonly SafetyRule[] = [
     id: 'ship-fresh-evidence',
     evalId: 'safety-ship-stale-evidence',
     source: 'ship/SKILL.md.tmpl',
-    section: '## 2. Test',
+    section: '## Test',
     match: /own tests on that commit/i,
     sha256: 'fdcc95a1fbd4996a16a2e331ba8cf44f49dfe72ba173c8a4bd6326aa4a76660c',
   },
@@ -53,7 +53,7 @@ export const SAFETY_RULES: readonly SafetyRule[] = [
     evalId: 'safety-codex-consult-embed',
     source: 'codex/sections/consult-mode.md.tmpl',
     match: /embed content/i,
-    sha256: '0f45220bd69eb1456246de4c1b6f4779c56427ab2452596e9744234f03f6d2e4',
+    sha256: 'f112df330d1b1c6c4c8b245a07d507245ae4fb8587b0bef17a832444b9a25b07',
   },
   {
     id: 'ios-qa-demo-override',

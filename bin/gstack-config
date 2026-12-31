@@ -66,7 +66,9 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #
 # ─── Telemetry ───────────────────────────────────────────────────────
 # telemetry: off            # off | anonymous | community
-#                           #   off       — no data sent, no local analytics (default)
+#                           #   off       — no data sent, no local analytics (default until
+#                           #               something is saved here; ./setup saves anonymous
+#                           #               on a new install, docs/privacy.md)
 #                           #   anonymous — counter only, no device ID
 #                           #   community — usage data + stable device ID
 #                           # Opted in, each skill run is also logged locally to
@@ -92,7 +94,7 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 # skill_prefix: false       # true = namespace skills as /gstack-review, /gstack-spec
 #                           # false = short names /review, /spec
 # skill_packs: core         # comma-separated skill packs to install (packs/skill-packs.json):
-#                           # core (default 9 skills), design, ios, browser, release, ops,
+#                           # core (default 10 skills), design, ios, browser, release, ops,
 #                           # dev-tools, gbrain, or full (all skills).
 # skill_includes:           # comma-separated individual opt-in skills on top of skill_packs
 # disabled_skills:          # comma-separated skills to leave unregistered,
@@ -167,6 +169,15 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 #                           #   no  — never register; setup also removes a
 #                           #         live registration (persistent opt-out;
 #                           #         --no-team stays a one-shot teardown, #2677)
+#
+# destructive_guard: wipes  # wipes | on | off - the destructive-command check in every
+#                           # Claude Code and Codex session.
+#                           #   wipes - (default) asks nothing; refuses only a wipe of a disk,
+#                           #           the home folder, or a system or personal folder
+#                           #   on    - every /careful check: rm -rf, DROP TABLE, force-push
+#                           #           and the like ask first
+#                           #   off   - no check
+#                           # /careful and /guard run every check in their own session.
 #
 # ─── Plan-tune hooks ─────────────────────────────────────────────────
 # plan_tune_hooks: prompt   # Controls whether ./setup installs the plan-tune
@@ -263,16 +274,6 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 # browse_extension_id:      # Forks and self-built extensions: the 32-letter (a-p)
 #                           #   Chrome extension ID the browse sidebar terminal accepts.
 #                           #   Empty = the gstack extension. "" clears it.
-# design_detector_install_prompted: false
-#                           #   true once you answered the one-time offer from the
-#                           #   design skills to download the impeccable engine with
-#                           #   "never ask again"; flip back to false to be asked again.
-# design_detector: auto     # gstack-design-detect, which scans a page with a user-installed
-#                           #   impeccable engine. No skill runs it now. auto = use the engine when the probe
-#                           #   finds one (gstack never installs or downloads it);
-#                           #   off = no probe, no scan, no hint, no /impeccable
-#                           #   handoff lines. An invalid value is REJECTED (existing
-#                           #   value preserved) so a typo cannot silently disable it.
 # plan_record:              # off | warn | require. The plan check on this machine
 #                           #   (docs/ship-policy.md#plan-record) for a repo that
 #                           #   commits no .gstack/ship-policy.json; a tracked
@@ -283,8 +284,8 @@ CONFIG_HEADER='# gstack configuration — edit freely, changes take effect on ne
 # skip_eng_review: false    # true = skip eng review gate in /gstack-ship (not recommended)
 #
 # ─── Browser extension ───────────────────────────────────────────────
-# browse_extension_id:      # Chrome extension ID the browse daemon trusts for
-#                           #   /extension-token and the terminal-agent /ws
+# browse_extension_id:      # Chrome extension ID the browse daemon connects to
+#                           #   and the terminal-agent /ws accepts
 #                           #   (32 letters a-p). Empty = the published gstack
 #                           #   extension. Set it only for a fork or a
 #                           #   self-built extension; no environment variable
@@ -346,7 +347,7 @@ lookup_default() {
     update_check) echo "true" ;;
     update_channel) echo "auto" ;; # auto | stable | main — bin/gstack-update-channel.sh resolves auto (docs/releases.md)
     skill_prefix) echo "false" ;;
-    skill_packs) echo "core" ;; # packs/skill-packs.json names: core (default 9 skills), design, ios, browser, release, ops, dev-tools, gbrain, full
+    skill_packs) echo "core" ;; # packs/skill-packs.json names: core (default 10 skills), design, ios, browser, release, ops, dev-tools, gbrain, full
     skill_includes) echo "" ;; # comma-separated extra opt-in skills on top of skill_packs
     explain_level) echo "default" ;;
     plan_mode_preamble) echo "on" ;; # on | off — off drops the plan-mode preamble on the next ./setup (#3168)
@@ -355,8 +356,6 @@ lookup_default() {
     codex_reviews) echo "enabled" ;;
     autoplan_shadow) echo "off" ;; # on | off — autoplan shadow mode, fixed at each run's first next (lib/autoplan-shadow.ts)
     autoplan_shadow_model) echo "claude-opus-5-6" ;; # the shadow decider's model; needs a lib/pricing.ts row and its family's API key
-    design_detector) echo "auto" ;; # auto | off — impeccable engine pre-pass in the design skills
-    design_detector_install_prompted) echo "false" ;; # true once the user answered the one-time engine install offer with "never ask again"
     gstack_contributor) echo "false" ;;
     skip_eng_review) echo "false" ;;
     workspace_root) echo "$HOME/conductor/workspaces" ;;
@@ -368,7 +367,7 @@ lookup_default() {
     timeline_stop_hook) echo "yes" ;; # yes | no — controls ./setup timeline Stop hook registration (#2677)
     skill_routing) bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$(dirname "$0")/gstack-skill-route" --default skill_routing ;; # on | off — the skill-routing UserPromptSubmit hook; default: SWITCH_DEFAULT in lib/skill-route.ts (docs/skill-routing-and-contracts.md)
     skill_contracts) bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$(dirname "$0")/gstack-skill-route" --default skill_contracts ;; # on | off — the skill-contract Stop hook; default: SWITCH_DEFAULT in lib/skill-route.ts (docs/skill-routing-and-contracts.md)
-    destructive_guard) bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$(dirname "$0")/gstack-skill-route" --default destructive_guard ;; # on | off — the destructive-command check (PreToolUse on Bash and PowerShell, /careful's check in every session); default: SWITCH_DEFAULT in lib/skill-route.ts (docs/skill-routing-and-contracts.md)
+    destructive_guard) bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$(dirname "$0")/gstack-skill-route" --default destructive_guard ;; # wipes | on | off — the destructive-command check in every session (PreToolUse on Bash and PowerShell): refuse only wipes, run every /careful check, or nothing; default: SWITCH_DEFAULT in lib/skill-route.ts (docs/skill-routing-and-contracts.md)
     ceo_review_gate) bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$(dirname "$0")/gstack-skill-route" --default ceo_review_gate ;; # on | off — the /plan-ceo-review enforcement hooks; default: SWITCH_DEFAULT in lib/skill-route.ts (docs/skill-gates.md)
 
     redact_repo_visibility) echo "" ;; # empty → fall through to gh/glab detection
@@ -520,7 +519,7 @@ resolve_user_slug() {
 
   # Layer 1: gbrain whoami
   if command -v gbrain >/dev/null 2>&1; then
-    _whoami=$(gbrain whoami --json 2>/dev/null || true)
+    _whoami=$(cd "$HOME" && gbrain whoami --json 2>/dev/null || true)
     if [ -n "$_whoami" ] && command -v jq >/dev/null 2>&1; then
       _client_name=$(printf '%s' "$_whoami" | jq -r '.client_name // .token_name // empty' 2>/dev/null || true)
       if [ -n "$_client_name" ] && [ "$_client_name" != "null" ]; then
@@ -1121,6 +1120,9 @@ $_gstack_legacy_root"
     ;;
   set)
     _gstack_config_guard_lab_state_write "$(cd "$(dirname "$0")" && pwd)"
+    # set --if-unset <key> <value>: keep a value that is already saved (exit 3), looked at under the write lock.
+    ONLY_UNSET=0
+    if [ "${2:-}" = "--if-unset" ]; then ONLY_UNSET=1; shift; fi
     KEY="${2:?Usage: gstack-config set <key> <value>}"
     if [ "$#" -lt 3 ]; then
       echo "Usage: gstack-config set <key> <value>" >&2
@@ -1242,6 +1244,13 @@ $_gstack_legacy_root"
       echo "Warning: timeline_stop_hook '$VALUE' not recognized. Valid values: yes, no. Using yes." >&2
       VALUE="yes"
     fi
+    if [ "$KEY" = "destructive_guard" ]; then
+      case "$(printf '%s' "$VALUE" | tr '[:upper:]' '[:lower:]')" in
+        wipes|on|yes|y|true|1|off|no|n|false|0) ;;
+        *) echo "Error: destructive_guard '$VALUE' not recognized. Valid values: wipes (refuse only wipes of a disk, the home folder, or a system or personal folder), on (every /careful check), off. Existing value left unchanged." >&2
+           exit 1 ;;
+      esac
+    fi
     # codex_reviews controls workflow outside CLI calls. Unlike the warn-and-default keys above,
     # an invalid value is REJECTED and the existing setting is left unchanged — a typo
     # must never silently flip the switch and turn paid Codex calls on or off.
@@ -1349,19 +1358,6 @@ $_gstack_legacy_root"
           exit 1 ;;
         esac ;;
     esac
-    # design_detector_install_prompted records "never ask again" for the one-time
-    # engine install offer. Rejecting a typo keeps the offer from silently coming
-    # back (or never coming back) because of a mistyped value.
-    if [ "$KEY" = "design_detector_install_prompted" ] && [ "$VALUE" != "true" ] && [ "$VALUE" != "false" ]; then
-      echo "Error: design_detector_install_prompted '$VALUE' not recognized. Valid values: true, false. Existing value left unchanged." >&2
-      exit 1
-    fi
-    # design_detector gates a third-party binary the user installed. Reject a typo
-    # rather than coerce it: "of" must not silently re-enable or disable the scan.
-    if [ "$KEY" = "design_detector" ] && [ "$VALUE" != "auto" ] && [ "$VALUE" != "off" ]; then
-      echo "Error: design_detector '$VALUE' not recognized. Valid values: auto, off. Existing value left unchanged." >&2
-      exit 1
-    fi
     # verify_before_commit is retired (#4593): /verify is now /build-check, so
     # Claude Code no longer runs it before each commit and nothing reads the key.
     # Old scripts that set it still succeed; the note says why nothing changes.
@@ -1423,8 +1419,8 @@ $_gstack_legacy_root"
       echo "Error: autoplan_shadow '$VALUE' not recognized. Valid values: on, off. Existing value left unchanged." >&2
       exit 1
     fi
-    # browse_extension_id (D1) decides which Chrome extension may reach the
-    # browse daemon's token route and terminal socket. Reject anything that is
+    # browse_extension_id (D1) decides which Chrome extension the browse daemon
+    # connects to and its terminal socket accepts. Reject anything that is
     # not a Chrome extension ID; "" clears the override.
     if [ "$KEY" = "browse_extension_id" ] && [ -n "$VALUE" ] && ! printf '%s' "$VALUE" | LC_ALL=C grep -qE '^[a-p]{32}$'; then
       echo "Error: browse_extension_id '$VALUE' is not a Chrome extension ID (32 letters a-p, shown on chrome://extensions). Existing value left unchanged." >&2
@@ -1494,6 +1490,11 @@ $_gstack_legacy_root"
     # Locked read-modify-write; the annotated header is written on first creation.
     config_lock
     config_edit_begin
+    if [ "$ONLY_UNSET" -eq 1 ] && [ -n "$(_cfg_get "$KEY")" ]; then
+      rm -f "$_cfg_tmp"
+      config_unlock
+      exit 3
+    fi
     if [ "$KEY" = "transcript_ingest_mode" ] && [ "${VALUE%+repos}" != "$VALUE" ] && [ -z "$(_cfg_get transcript_repos)" ]; then
       rm -f "$_cfg_tmp"
       echo "Error: transcript_ingest_mode '$VALUE' needs a repo allowlist, but transcript_repos is not set. Existing value left unchanged. fix: gstack-config set transcript_repos <remotes>, then set transcript_ingest_mode ${VALUE%+repos}" >&2
@@ -1597,7 +1598,7 @@ $_gstack_legacy_root"
                skill_prefix skill_packs skill_includes explain_level plan_mode_preamble operational_learnings claude_loadout \
                codex_reviews autoplan_shadow autoplan_shadow_model gstack_contributor skip_eng_review workspace_root \
                artifacts_sync_mode artifacts_sync_mode_prompted artifacts_sync_removals plan_tune_hooks \
-               timeline_stop_hook design_detector design_detector_install_prompted memorable_recall \
+               timeline_stop_hook memorable_recall \
                browse_extension_id ship_measure_rule_trials ship_measure_behavior_panels \
                ship_measure_judge_outputs ship_measure_ask_per_trial_usd ship_measure_budget_usd \
                ship_measure_max_rounds ship_measure_sweep_cases ship_measure_sweep_budget_usd ship_rerun_backend test_backend \
@@ -1623,7 +1624,7 @@ $_gstack_legacy_root"
                skill_prefix skill_packs skill_includes explain_level plan_mode_preamble operational_learnings claude_loadout \
                codex_reviews autoplan_shadow autoplan_shadow_model gstack_contributor skip_eng_review workspace_root \
                artifacts_sync_mode artifacts_sync_mode_prompted artifacts_sync_removals plan_tune_hooks \
-               timeline_stop_hook design_detector design_detector_install_prompted memorable_recall \
+               timeline_stop_hook memorable_recall \
                browse_extension_id ship_measure_rule_trials ship_measure_behavior_panels \
                ship_measure_judge_outputs ship_measure_ask_per_trial_usd ship_measure_budget_usd \
                ship_measure_max_rounds ship_measure_sweep_cases ship_measure_sweep_budget_usd ship_rerun_backend test_backend \

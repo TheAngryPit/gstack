@@ -50,15 +50,33 @@ describe('original source to native obligations', () => {
     git('merge-base', '--is-ancestor', ORIGINAL, 'HEAD');
     expect(git('show', `${ORIGINAL}:VERSION`).trim()).toBe(JSON.parse(read('codex-parity.json')).upstream_version);
     expect(paths.length).toBeGreaterThan(0);
-    expect(read('VERSION').trim()).toBe(JSON.parse(read('codex-parity.json')).upstream_version);
+    const base = process.env.GITHUB_EVENT_NAME === 'pull_request'
+      ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH!, 'utf8')).pull_request.base.sha
+      : 'HEAD';
+    const forkBase = git('merge-base', 'HEAD', base).trim();
+    expect(read('VERSION').trim()).toBe(git('show', `${forkBase}:VERSION`).trim());
+    expect(read('docs/upstream-1.116.2.md')).toContain(ORIGINAL);
     for (const path of paths) {
       const text = read(path);
       for (const host of ['claude', 'factory', 'kiro', 'opencode', 'slate', 'cursor', 'copilot', 'openclaw', 'hermes', 'gbrain']) {
+        if (host === 'openclaw' && ['ship/SKILL.md.tmpl', 'land-and-deploy/SKILL.md.tmpl'].includes(path)) {
+          const rendered = adaptNativeTemplate(text, ctx(path.split('/')[0], host), path);
+          const added = path.startsWith('ship/')
+            ? /\n\nA run that executed no tests [^\n]+head must be the commit you tested\.[^\n]+PR alone does not authorize a merge or release\.[^\n]+/
+            : /\n\nIf harm would survive a revert, follow `~\/.openclaw\/skills\/gstack\/review\/second-look.md` before merging\./;
+          expect(rendered).toMatch(added);
+          expect(rendered.replace(added, '')).toBe(text);
+          continue;
+        }
         if (host === 'openclaw' && /^ship\/sections\/(documentation|plan-completion|test-coverage|greptile)\.md\.tmpl$/.test(path)) {
           expect(adaptNativeTemplate(text, ctx('ship', host), path)).toContain('sessions_yield');
           continue;
         }
         if (host === 'openclaw' && /^(autoplan|spec|plan-[^/]+|careful|freeze|unfreeze|guard|setup-gbrain)\//.test(path)) continue;
+        if (host === 'openclaw' && path === 'document-release/SKILL.md.tmpl') {
+          expect(adaptNativeTemplate(text, ctx('document-release', host), path)).toContain('{{CODEX_DOC_REVIEW}}');
+          continue;
+        }
         expect(adaptNativeTemplate(text, ctx(path.split('/')[0], host), path)).toBe(text);
       }
     }
@@ -74,10 +92,13 @@ describe('original source to native obligations', () => {
       expect(native).toContain(plan);
       expect(native).toContain('## Research first');
       expect(native).toContain('gstack-autoplan prior-art check');
-      expect(native).toContain(host === 'codex' ? 'fork_turns: "none"' : 'sessions_spawn');
+      expect(native).toContain('sections/native-review.md');
+      const review = RESOLVERS.AUTOPLAN_NATIVE_REVIEW(ctx('autoplan', host));
+      expect(review).toContain(host === 'codex' ? 'fork_turns: "none"' : 'sessions_spawn');
       expect(native).not.toMatch(/gstack-autoplan run|DRIVER\.md|ExitPlanMode/);
       expect(native).toContain('review_not_run');
       expect(native).toContain('gstack-autoplan next --no-outside');
+      expect(native).toContain('"$GSTACK_BIN"/gstack-autoplan next --no-outside');
       expect(native.match(/## 5\. One approval step/g)).toHaveLength(1);
       expect(native).toContain('**STOP** and wait for the reply');
       expect(native).toContain('--gate-rev <n>');
@@ -106,13 +127,13 @@ describe('original source to native obligations', () => {
       const rendered = (skill: string, file = 'SKILL.md') =>
         readFileSync(resolve(outputRoot, '.agents', 'skills', `gstack-${skill}`, file), 'utf8');
 
-      const planEng = rendered('plan-eng-review', 'sections/review-sections.md');
+      const planEng = rendered('plan-eng-review');
       for (const clause of [
         '**Test value bar.** Propose or write a test only with all four answers',
         'protects=', 'fails_when=', 'why_new=', 'seam=',
-        'Mark new contracts and optional depth choices pending until the decision gate below resolves them.',
-        'STOP for each pending decision.',
-        'Wait for its answer before applying that remedy',
+        'Record decisions the operator actually made',
+        'Otherwise list them and their affected next actions',
+        'an unresolved unrelated choice does not block approved work',
       ]) expect(planEng).toContain(clause);
 
       const ship = rendered('ship');

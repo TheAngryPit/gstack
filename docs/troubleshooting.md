@@ -99,7 +99,7 @@ A project install lives in the project's `.claude/skills/gstack` or
 
 **Cursor freezes on load, or an agent's gstack skills went missing after an upgrade?** Each checkout now renders skills only for the agents installed from it (#1694). `./setup --status` lists them; `./setup --host <name>` adds one back. Pruned copies are in `~/.gstack/backups/host-renders/<time>-<id>/`, with every path in its `prune.log` ([host renders pruned](#host-renders-pruned)).
 
-**`/browse` (or `/canary`) says `NEEDS_ASIDE` or `ASIDE_NOT_RUNNING`?** That's the probe telling you it's about to use the fallback browser. Want Aside? Open the app and sign in — `aside --version` should print a version and `aside repl 'console.log("ok")'` should print `ok` — then re-run. gstack never installs it for you. Want the fallback on purpose while Aside is open? `GSTACK_SKIP_ASIDE=1` makes every skill, the renderer, and `./setup` treat Aside as absent. When Aside is absent the probe prints `NEEDS_ASIDE: <OS>` and skills trust that line for the macOS-only download pitch; `GSTACK_PLATFORM` overrides the OS it names, for tests and unusual hosts (set it in your shell — gstack never reads it from a project `.env`).
+**`/browse` (or `/canary`) says `NEEDS_ASIDE` or `ASIDE_NOT_RUNNING`?** That's the probe telling you it's about to use the fallback browser. Want Aside? Open the app and sign in — `aside --version` should print a version and `aside repl 'console.log("ok")'` should print `ok` — then re-run. gstack never installs it for you. Want the fallback on purpose while Aside is open? `GSTACK_SKIP_ASIDE=1` makes every skill, the renderer, and `./setup` treat Aside as absent; the probe then prints `ASIDE_SKIPPED` and nobody asks you to download it. When Aside is absent the probe prints `NEEDS_ASIDE: <OS>` and skills trust that line for the macOS-only download pitch; `GSTACK_PLATFORM` overrides the OS it names, for tests and unusual hosts (set it in your shell — gstack never reads it from a project `.env`).
 
 **`/browse` missing or fails on the fallback browser?** `/browse` lives in the opt-in `browser` pack — install it with `cd ~/.claude/skills/gstack && ./setup --pack browser` (or `./setup --add-include browse`). If it is already installed and the fallback browser fails, rebuild it with `cd ~/.claude/skills/gstack && bun install --production --frozen-lockfile && bun run build`.
 
@@ -2585,7 +2585,7 @@ or `CODEX_MODE: disabled`, and /gstack-ship and /review show the outside review 
 <a id="outside-voice-unavailable"></a>
 ### `Outside voice unavailable: <cause>. Fix: <fix>. Continuing to ... (OUTSIDE_VOICE_UNAVAILABLE)`
 
-**Meaning.** `/plan-ceo-review`, `/plan-eng-review` or `/plan-devex-review` ran
+**Meaning.** `/plan-ceo-review` or `/plan-devex-review` ran
 without a second opinion. The outside provider (Codex, or Claude Code under the
 Codex host) did not run or failed, and the native fallback could not supply a
 bounded review either. That fallback dispatches the built-in Plan subagent in
@@ -2609,7 +2609,7 @@ unset, not in bare mode). Then re-run the review.
 **Expected result.** An `OUTSIDE VOICE (...)` report, or `CODEX SAYS (plan
 review — outside voice)` when the provider runs.
 
-## /gstack-ship, /review and /document-release
+## /gstack-ship and /review
 
 <a id="ship-no-version-source"></a>
 ### `Shipped without a version change: no version source is configured (no VERSION file, no .gstack/version-path). ...`
@@ -2704,31 +2704,6 @@ plan; the audit is `not run`.
 **Fix.** Add `Plan: docs/designs/<file>.md` to the PR body, or run /autoplan.
 
 **Expected result.** The next /gstack-ship or /review prints the audit against that plan.
-
-<a id="plan-eng-review-not-persisted"></a>
-### `PERSISTED: no` / `PERSIST: gstack-review-log '{...}'` / `no saved Eng Review: run the PERSIST: line ...`
-
-**Meaning.** /plan-eng-review ran where the caller forbids writes (for example
-a delegating agent keeps the reviewer read-only, so it cannot edit the plan it
-judges). The review completed: it ends `DONE` with `PERSISTED: no`, records
-telemetry `success`, and returns the full report and decision ledger in its
-reply. Nothing was saved, so gstack's review records hold no Eng Review. A real failure (a
-permitted save that failed, stale evidence) still ends `BLOCKED`.
-
-**What is kept.** The reply holds the complete report; its last line is the
-review-log command with this review's values.
-
-**Fix.** From the reviewed repository, run the reply's last line without the
-`PERSIST: ` prefix:
-
-```bash
-~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"plan-eng-review",...}'
-```
-
-Or rerun /plan-eng-review where it may write its report and log.
-
-**Expected result.** `gstack-review-read` lists the `plan-eng-review` entry and
-/gstack-ship's dashboard shows the Eng Review row (CLEAR when its status is `clean`).
 
 <a id="learnings-bun-missing"></a>
 ### `gstack-learnings-search: bun not found on PATH, so learnings could not be read. Fix: ...`
@@ -3281,7 +3256,7 @@ exact tokens it finds in these positions:
 - in a closed `gstack-receipt-runs` block (the earlier /gstack-ship runs listed
   under the receipt) that opens outside any other fenced code block, the
   top-level `run` value of a line whose JSON matches its `JSON.stringify`
-  rendering byte for byte, with a 40-hex `head` and a `run` shaped like that
+  rendering byte for byte, with a full `head` (40 or 64 hex) and a `run` shaped like that
   session id (#4725). A phone number in another field of the same line, a
   `run` of any other shape, a session id under another key, a spaced or
   reordered line, and a block inside another fence or left open still
@@ -3606,7 +3581,7 @@ These codes come from `bin/gstack-clean`, which reclaims old codex scratch in `<
 `gstack-pr-wait <pr> [--repo owner/name] [--until green|ready|any-change]
 [--interval SECONDS] [--timeout MINUTES] [--exclude CHECK,...]` watches one pull request and prints
 one stdout line per real event, prefixed `#<pr>`; progress and recoverable
-errors go to stderr. `/land-and-deploy` Step 3 runs it with `--until green`.
+errors go to stderr. `/land-and-deploy` runs it with `--until green`.
 Exit 0 means the `--until` condition is met or the PR merged; exit 1 and 2
 end with one of the two codes below. `green` gates on every check on the
 head, as `gstack-ci-gate` does, so the two never disagree. Both read every
@@ -3619,7 +3594,8 @@ replaced a cancelled one (a workflow with `concurrency: cancel-in-progress`):
 passing, or pending while it runs, as `ready` does; a failed run beside a newer
 pass still blocks. A check the base
 branch requires (rulesets and classic branch protection) counts as pending
-until it appears. `--exclude <check,...>` leaves a named non-required check
+until it appears. When every check was skipped nothing shows a test
+passed, so that is never `green`. `--exclude <check,...>` leaves a named non-required check
 out of the verdict, as `gstack-ci-gate --exclude` does: it neither holds
 `green` while pending nor blocks when it fails, and the first poll logs
 `excluded from the verdict: <names>`; a required check cannot be excluded
@@ -3642,7 +3618,8 @@ taken over by the next watcher for that PR once the pid is gone.
 
 **Meaning.** Exit 1. The condition cannot be met without a change to the PR:
 the lines above it say which. A check failed (name and link; `required check
-failed` when the base branch requires it); the merge state is DIRTY (the branch
+failed` when the base branch requires it); every check was skipped, so nothing
+shows a test passed on the commit; the merge state is DIRTY (the branch
 conflicts with its base); the PR was closed without merging; `--until ready` is
 blocked by unresolved review threads or a BEHIND branch; GitHub stayed
 unreachable for ten polls, or answered with a non-transient error
@@ -3650,7 +3627,9 @@ unreachable for ten polls, or answered with a non-transient error
 minutes) with the condition unmet (`gstack-pr-wait stopped: no green after 60
 minutes; still pending: <checks>`).
 
-**Fix.** Act on the named line: fix the failing check and push, rebase or
+**Fix.** Act on the named line: fix the failing check and push, find out why every
+check was skipped (often a path filter or an `if:` in the workflow) and get a test
+to run, rebase or
 update the branch, resolve the threads, or read the gh message. After a
 timeout, decide whether the pending checks are worth waiting for and start
 again, with `--timeout 0` to wait without limit. Then start `gstack-pr-wait`

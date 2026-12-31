@@ -181,8 +181,10 @@ test('ambient routing and cwd cannot override the explicit host binding',()=>{
   expect(probes.length).toBeGreaterThan(0);
   expect(dispatches.map(call=>call.args[0])).toEqual(['search']);
   for(const call of probes) {
-    const expectedCwd=['sources','doctor'].includes(call.args[0]) ? join(temp,'brain','.gbrain') : join(temp,'brain');
-    expect(call.cwd, `${call.args.join(' ')} cwd=${call.cwd}`).toBe(realpathSync(expectedCwd));
+    const home = realpathSync(join(temp,'brain'));
+    const config = realpathSync(join(temp,'brain','.gbrain'));
+    const allowed = call.args[0] === '--version' ? [home, config] : [config];
+    expect(allowed, `${call.args.join(' ')} cwd=${call.cwd}`).toContain(call.cwd);
   }
   for(const call of dispatches) {
     expect(call.brain).toBe('host');

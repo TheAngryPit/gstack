@@ -68,7 +68,7 @@ describe('manual /codex modes (#3098)', () => {
 
 describe('gstack outside reviews use the same precedence', () => {
   test('rendered gates pass their default to run-with-timeout --effort', () => {
-    for (const [rel, def] of [['plan-eng-review/sections/review-sections.md', 'high'],
+    for (const [rel, def] of [['plan-ceo-review/sections/review-sections.md', 'high'],
       ['design-consultation/sections/proposal-and-preview.md', 'medium']] as const) {
       const text = read(rel);
       expect(text, rel).not.toContain('check-effort');
@@ -98,6 +98,7 @@ describe('gstack outside reviews use the same precedence', () => {
   fs.mkdirSync(fakeBin, { recursive: true });
   fs.writeFileSync(path.join(fakeBin, 'codex'), `#!/usr/bin/env bash
 [ "$1" = sandbox ] && exit 0
+case " $* " in *" mcp list "*) echo '[]'; exit 0 ;; esac
 printf '%s\\n' "$@" > '${capture}'
 cat >/dev/null
 while [ "$#" -gt 0 ]; do [ "$1" = -o ] && printf 'SCORE: 8\\nAMBIGUITIES: NONE\\n' > "$2"; shift; done

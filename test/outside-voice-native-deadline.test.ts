@@ -8,7 +8,7 @@ import { RESULT_CODES } from '../lib/result-codes';
 
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const SKILLS = ['plan-ceo-review', 'plan-eng-review', 'plan-devex-review'] as const;
+const SKILLS = ['plan-ceo-review', 'plan-devex-review'] as const;
 const flat = (text: string) => text.replace(/\s+/g, ' ');
 
 function bounded(content: string): string {

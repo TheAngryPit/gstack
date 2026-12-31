@@ -226,8 +226,8 @@ describe('disabled outside-plan live oracle', () => {
     writeFileSync(join(brokenRuntime, 'bin/gstack-review-log'), '#!/bin/sh\nprintf invoked > "$UNEXPECTED_REVIEW_WRITE"\n', { mode: 0o755 });
     for (const [skill, id, phase] of [
       ['gstack-review/sections/edge-case-audit.md', 'codex-review', 'edge-case'],
-      ['gstack-plan-eng-review/sections/review-sections.md', 'codex-plan-review', 'plan-review'],
-      ['gstack-document-release/sections/release-body.md', 'codex-doc-review', 'documentation'],
+      ['gstack-plan-eng-review/SKILL.md', 'codex-plan-review', 'plan-review'],
+      ['gstack-document-release/SKILL.md', 'codex-doc-review', 'documentation'],
     ]) {
       const instructions = readFileSync(join(rendered, '.agents', 'skills', skill), 'utf8');
       const fence = [...instructions.matchAll(/```bash\n([\s\S]*?)\n```/g)]

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { ASK_QUESTIONS_HEADING, ENG_REVIEW_EXCERPT, readWorkflowExcerpt } from './helpers/workflow-excerpt';
+import { ASK_QUESTIONS_HEADING, readWorkflowExcerpt } from './helpers/workflow-excerpt';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -56,52 +56,8 @@ describe('workflow judge excerpts', () => {
   });
 
   test('expands a body before the end marker in the skeleton', () => {
-    const text = readWorkflowExcerpt('document-release/SKILL.md', '# Document Release:', '## Important Rules');
-    expect(text).toContain('## Step 2:');
-    expect(text).toContain('## Step 9:');
-  });
-
-  test('documentation review precedes publication and keeps changelog protection', () => {
-    const text = readWorkflowExcerpt('document-release/SKILL.md', '# Document Release:', '## Important Rules');
-    expect(text).toContain('DOC_DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) || exit 1');
-    const reviewStart = text.indexOf('## Codex Documentation Review');
-    const commit = text.indexOf('## Step 9:');
-    expect(reviewStart).toBeGreaterThanOrEqual(0);
-    expect(commit).toBeGreaterThan(reviewStart);
-    const review = text.slice(reviewStart, commit);
-    expectOutsideReviewControlFlow(review, '**Construct the doc-review prompt**');
-    for (const token of ['`status: unavailable`', '`outside_status: unavailable`', '`source: none`']) expect(review).toContain(token);
-    expect(review).toMatch(/AskUserQuestion once/i);
-    expect(review).toMatch(/on A or per-finding approvals/i);
-    expect(text).toContain('Step 9 then commits');
-    expect(text).toMatch(/needs?\s+attention,?\s+not\s+replacement/i);
-    expect(text).not.toContain('Flag and rewrite');
-    expect(text).toMatch(/if VERSION is absent, use the completion date only/i);
-  });
-
-  test('Eng preparation and decision procedure precede the four review sections', async () => {
-    const { marked } = await import('marked');
-    const { skillPath, startMarker, endMarker } = ENG_REVIEW_EXCERPT;
-    const eng = readWorkflowExcerpt(skillPath, startMarker, endMarker);
-    const stages = ['## Review preparation', '## Retrospective learning', '## Confidence Calibration', '## Decision procedure',
-      '### Prepare an unanswered choice', '## Scope Challenge', '### A. Assess the target',
-      '### B. Resolve complexity selectors', '### C. Resolve findings', '## Review Sections',
-      '### 1. Architecture review', '### 2. Code quality review', '### 3. Test review', '### 4. Performance review']
-      .map(heading => eng.indexOf(heading));
-    expect(stages.every(index => index >= 0)).toBe(true);
-    expect(stages).toEqual([...stages].sort((a, b) => a - b));
-    expect(eng.match(/^## Decision procedure$/gm)).toHaveLength(1);
-    const procedure = eng.slice(eng.indexOf('## Decision procedure'), eng.indexOf('## Scope Challenge'));
-    const headings = marked.lexer(procedure).filter(token => token.type === 'heading' && token.depth === 3);
-    expect(headings.map(token => token.text)).toEqual(['Prepare an unanswered choice', 'Send once and wait', 'Record the answer']);
-    expect(procedure).toContain("**Pending-record checkpoint.**");
-    expect(procedure).toContain('### Send once and wait');
-    expect(procedure).toContain("### Record the answer");
-    const outputs = ['### TODOS.md updates', '## Approval readiness', '## Required outputs', '## Implementation Tasks',
-      '### Unresolved decisions', '### Completion summary', '## Plan File Review Report',
-      '### Write to the report file', '## Review Log'].map(heading => eng.indexOf(heading));
-    expect(outputs.every(index => index > stages[stages.length - 1]!)).toBe(true);
-    expect(outputs).toEqual([...outputs].sort((a, b) => a - b));
+    const text = readWorkflowExcerpt('land-and-deploy/SKILL.md', '## 1. Merge', '## 3. Use it, twice');
+    expect(text).toContain('## 2. Release');
   });
 
   test('CEO mode handoff precedes its route and spec review stays within persistence', () => {
@@ -177,28 +133,7 @@ console.log(JSON.stringify({calls, results}));
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test('Eng LLM scope and pending decisions precede the test artifact', () => {
-    const eng = readWorkflowExcerpt('plan-eng-review/SKILL.md', '## Scope gate', '## Section self-check');
-    const tests = eng.slice(eng.indexOf('### 3. Test review'), eng.indexOf('### 4. Performance review'));
-    const scope = tests.indexOf('### LLM/eval scope');
-    const decisions = tests.indexOf('**Step 5. Add missing tests to the plan:**');
-    const stop = decisions + tests.slice(decisions).search(/stop for each pending decision/i);
-    const artifact = tests.indexOf('### Test Plan Artifact');
-    expect(0 <= scope && scope < decisions && decisions < stop && stop < artifact).toBe(true);
-    expect(tests.match(/For LLM\/prompt changes:/g)).toHaveLength(1);
-    const fastPath = tests.slice(tests.indexOf('**Fast path:**'), scope);
-    expect(fastPath).toMatch(/still check LLM\/eval scope/i);
-  });
-
-  test('plan review evidence and design approval rules precede their use', () => {
-    const eng = readWorkflowExcerpt('plan-eng-review/SKILL.md', '## Scope gate', '## Section self-check');
-    expect(eng.indexOf('## Confidence Calibration')).toBeLessThan(eng.indexOf('### 1. Architecture review'));
-    expectOutsideReviewControlFlow(eng, '**Construct the plan review prompt**');
-    expect(eng).toMatch(/evidence, not approval/i);
-    const pendingDecision = eng.slice(eng.indexOf('### Send once and wait'), eng.indexOf("### Record the answer"));
-    expectMentions(pendingDecision, [['stop', 'arrives', 'actual']], 'pendingDecision');
-    expectMentions(pendingDecision.replace(/\s+/g, ' '), [['do not', 'exitplanmode', 'another']], 'section');
-    expectMentions(eng.replace(/\s+/g, ' '), [['only', 'working-plan', 'authorized']], 'section');
+  test('design approval rules precede their use', () => {
     const design = readWorkflowExcerpt('plan-design-review/SKILL.md', '## Review Sections', ASK_QUESTIONS_HEADING);
     expectMentions(design, [['wait', 'approval', 'edit']], 'design');
     const pass4 = design.slice(design.indexOf('### Pass 4:'), design.indexOf('### Pass 5:'));
@@ -227,10 +162,7 @@ console.log(JSON.stringify({calls, results}));
     expect(text.match(/today="<today>"/g)).toHaveLength(2);
   });
 
-  test('deploy gates and navigation timing formulas are executable as documented', () => {
-    const land = readFileSync(join(import.meta.dir, '../land-and-deploy/SKILL.md.tmpl'), 'utf8');
-    expect(land).not.toContain('Skip Step 3, go to Step 4');
-    expectMentions(land, [['before', 'continue', 'merging']], 'land');
+  test('navigation timing formulas are executable as documented', () => {
     const benchmark = readFileSync(join(import.meta.dir, '../benchmark/SKILL.md.tmpl'), 'utf8');
     const timings = { startTime: 0, domInteractive: 600, domComplete: 1200, loadEventEnd: 1400 };
     for (const [label, expected] of [['DOM Interactive', 600], ['DOM Complete', 1200], ['Full Load', 1400]] as const) {

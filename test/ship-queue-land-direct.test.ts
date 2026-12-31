@@ -14,6 +14,7 @@ import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { DEFAULT_POLICY, LAND_KEY_VERSION, MERGE_KEY_VERSION, RELEASE_GATE_KEY_VERSION, validatePolicy } from '../lib/ship-policy';
 import { stampedFiles } from '../lib/ship-queue-land-direct';
+import { landCommand } from '../lib/land-untested';
 import { LAND_MERGE_COMMIT_PATHS_KEY_VERSION } from '../lib/ship-policy-keys';
 import { BASE_POLICY, cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 import { shippedBody } from './helpers/ship-queue-train-fixture';
@@ -23,7 +24,7 @@ import { bumpVersion } from '../crew/lib/version-gate-train';
 import { openRelease } from '../lib/release-stamp';
 import type { MergedRun } from '../lib/land-merged-checks';
 import { bunIsolationArgs } from '../lib/bun-isolation';
-import { readLock, thisProcess, writeLock, LAND_LOCK_REF } from '../crew/lib/ship-queue-land-lock';
+import { LAND_LEASE_MS, readLock, writeLock, LAND_LOCK_REF, type LandLock } from '../crew/lib/ship-queue-land-lock';
 import { flakyGit } from './helpers/flaky-git';
 import { runBackstop } from '../crew/scripts/train-backstop';
 import { readTrainNotes } from '../crew/scripts/release-cut';
@@ -31,6 +32,7 @@ import { gitIn } from '../crew/scripts/train-gate';
 import type { GhRunner } from '../crew/scripts/recover-receipts';
 import { TRAIN_BLOCK } from './helpers/ship-queue-train-fixture';
 import { CHECK_IDS } from '../lib/pregate/index';
+import { DOCS_ONLY_KEY_VERSION } from '../lib/ship-policy-keys';
 
 const REQUIRED = ['free-tests', 'Check VERSION is not stale vs queue'];
 const POLICY = { ...BASE_POLICY, release_tool: null, release_outputs: [], changelog_fragments: { dir: 'changelog.d', required_checks: REQUIRED }, merge: 'direct', min_gstack_version: MERGE_KEY_VERSION };
@@ -535,55 +537,98 @@ describe('land --pin: direct merge at the PR\'s own green head', () => {
     expect(again.status).toBe(EXIT.ok);
   }, 90_000);
 
-  test('the land lock: a lock an interrupted run left for the same PR is taken over; another PR\'s lock refuses, --break-lock cannot break it mid-merge but breaks a stale one; a lock left after the merge is released by the rerun; a dry rerun verifies nothing', () => {
+  const lockOf = (pr: string, journal: string, minutesAgo: number, extra: object = {}): LandLock => {
+    const at = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    return { pr, holder: `${os.hostname()}:604`, started_at: at, phase_at: at, phase: 'merging', journal, ...extra };
+  };
+  const hold = (fx: Fx, lock: LandLock) => expect(writeLock(fx.repo.work, readLock(fx.repo.work).sha, lock).ok).toBe(true);
+  /** What a land wrote whose last sign of life came `minutesAgo`. */
+  const leased = (pr: string, journal: string, minutesAgo: number) => lockOf(pr, journal, minutesAgo, { run: 'another-run', expires_at: new Date(Date.now() - minutesAgo * 60_000 + LAND_LEASE_MS).toISOString() });
+  const PIN = 'land-pin:' + '1'.repeat(40);
+
+  test('the land lock: a running land\'s lock refuses another PR, its own PR and --break-lock; once its lease ended land takes it over, logs that and merges; a lock left after the merge is released by the rerun; a dry rerun verifies nothing', () => {
     const fx = setup();
-    const hold = (pr: string, journal: string, minutesAgo: number) => {
-      const at = new Date(Date.now() - minutesAgo * 60_000).toISOString();
-      expect(writeLock(fx.repo.work, readLock(fx.repo.work).sha, { pr, holder: 'gone:1', started_at: at, phase_at: at, phase: 'merging', journal }).ok).toBe(true);
-    };
-    const pin = openPr(fx, '88');
-    hold('88', 'land-pin:' + '0'.repeat(40), 0);
-    const took = land(fx, '88', pin);
-    expect(took.err).toBe('');
-    expect(took.out).toContain("LOCK: taking over #88's land lock");
-    expect(readLock(fx.repo.work).state).toBe('released');
-
-    const other = openPr(fx, '89');
-    hold('90', 'land-pin:' + '1'.repeat(40), 0);
-    expect(land(fx, '89', other).err).toContain('(QUEUE_LAND_LOCKED)');
-    expect(land(fx, '89', other, ['--break-lock']).err).toContain('mid-merge');
+    const pin = openPr(fx, '89');
+    for (const [pr, journal] of [['90', PIN], ['89', PIN], ['89', 'land-pin:' + pin]] as const) {
+      hold(fx, leased(pr, journal, 3));
+      for (const extra of [[], ['--break-lock']]) {
+        const refused = land(fx, '89', pin, extra);
+        expect(refused.status).toBe(EXIT.refused);
+        expect(refused.err).toContain(`#${pr} holds the land lock`);
+        expect(refused.err).toContain('(QUEUE_LAND_LOCKED)');
+      }
+    }
     expect(fx.read().prs['89'].state).toBe('OPEN');
-    hold('90', 'land-pin:' + '1'.repeat(40), 11);
-    const broke = land(fx, '89', other, ['--break-lock']);
-    expect(broke.err).toBe('');
-    expect(broke.out).toContain("LOCK: broke #90's lock");
 
-    hold('89', 'land-pin:' + other, 0);
-    const again = land(fx, '89', other);
+    hold(fx, leased('90', PIN, 6));
+    const r = land(fx, '89', pin);
+    expect(r.status, r.err).toBe(EXIT.ok);
+    expect(r.out).toMatch(/^LOCK_TAKEOVER: #90's land lock \(holder \S+:604, phase merging, since \S+\): its last sign of life was at \S+, and none came by \S+$/m);
+    expect(fx.read().prs['89'].state).toBe('MERGED');
+    expect(fx.read().lockAtMerge).toMatchObject({ pr: '89', run: expect.any(String) });
+    expect(readLock(fx.repo.work).state).toBe('released');
+    const took = fx.repo.git('log', '--format=%H %s', LAND_LOCK_REF).split('\n').find(l => l.includes('(took over #90'))!.split(' ')[0]!;
+    expect(JSON.parse(fx.repo.git('show', `${took}:lock.json`))).toMatchObject({ pr: '89', took_over: { pr: '90' }, expires_at: expect.any(String) });
+
+    hold(fx, leased('89', 'land-pin:' + pin, 6));
+    const again = land(fx, '89', pin);
     expect(again.err).toBe('');
     expect(again.out).toContain('LOCK: released the land lock an earlier run of this land left');
     expect(readLock(fx.repo.work).state).toBe('released');
-    const dry = land(fx, '89', other, ['--dry-run']);
-    expect(dry.out).toContain('DRY-RUN: nothing verified');
+    expect(land(fx, '89', pin, ['--dry-run']).out).toContain('DRY-RUN: nothing verified');
   }, 120_000);
 
-  test.skipIf(process.platform !== 'linux')('the land lock: another PR\'s lock whose land process has exited is taken over without --break-lock, logged, and the land merges; the lock it writes names its process and expiry', () => {
+  test.skipIf(process.platform !== 'linux')('the land lock: a land on another machine with this one\'s host name, boot id and process namespace keeps its lock although no such process runs here', () => {
     const fx = setup();
-    const self = thisProcess()!;
-    const exited = spawnSync('setsid', ['sh', '-c', 'cat /proc/$$/stat'], { encoding: 'utf8', timeout: 10_000 });
-    const f = exited.stdout.slice(exited.stdout.lastIndexOf(')') + 2).split(' ');
-    const pid = Number(exited.stdout.split(' ')[0]);
-    const at = new Date().toISOString();
-    expect(writeLock(fx.repo.work, readLock(fx.repo.work).sha, { pr: '90', holder: `gone:${pid}`, started_at: at, phase_at: at, phase: 'merging', journal: 'land-pin:' + '1'.repeat(40), proc: { ...self, pid, pgid: Number(f[2]), start: Number(f[19]), mark: 'gone' } }).ok).toBe(true);
+    const boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    const gone = spawnSync('true', [], { timeout: 10_000 }).pid;
+    hold(fx, lockOf('90', PIN, 3, { proc: { boot, pidns: fs.readlinkSync('/proc/self/ns/pid'), pid: gone, pgid: gone, start: 1, mark: 'elsewhere' }, expires_at: new Date(Date.now() + 60 * 60_000).toISOString() }));
+    const theirs = readLock(fx.repo.work).sha;
     const pin = openPr(fx, '89');
     const r = land(fx, '89', pin);
-    expect(r.status, r.err).toBe(EXIT.ok);
-    expect(r.out).toContain(`LOCK_TAKEOVER: #90's land lock (holder gone:${pid}, phase merging, since ${at}): its land (process ${pid}) and every process it started have exited`);
-    expect(fx.read().prs['89'].state).toBe('MERGED');
-    expect(readLock(fx.repo.work).state).toBe('released');
-    const took = fx.repo.git('log', '--format=%H %s', LAND_LOCK_REF).split('\n').find(l => l.includes('(took over #90'))!.split(' ')[0]!;
-    expect(JSON.parse(fx.repo.git('show', `${took}:lock.json`))).toMatchObject({ pr: '89', proc: { boot: self.boot }, took_over: { pr: '90', holder: `gone:${pid}` }, expires_at: expect.any(String) });
+    expect(r.status).toBe(EXIT.refused);
+    expect(r.err).toContain('(QUEUE_LAND_LOCKED)');
+    expect(readLock(fx.repo.work).sha).toBe(theirs);
+    expect(fx.read().prs['89'].state).toBe('OPEN');
+    expect(land(fx, '89', pin, ['--break-lock']).err).toContain('mid-merge');
+    hold(fx, lockOf('90', PIN, 11));
+    const broke = land(fx, '89', pin, ['--break-lock']);
+    expect(broke.err).toBe('');
+    expect(broke.out).toContain("LOCK: broke #90's lock");
   }, 120_000);
+
+  test('the land lock: another land takes it while land.merged_checks run: land stops before the next check, merges nothing and leaves the new owner\'s lock alone', () => {
+    const fx = setup({ ...POLICY, land: { merged_checks: ['true'] }, min_gstack_version: LAND_KEY_VERSION });
+    const ran = path.join(fx.repo.root, 'second-check-ran');
+    hold(fx, leased('90', PIN, 0));
+    const theirs = readLock(fx.repo.work).sha;
+    writeLock(fx.repo.work, theirs, { released: true, by: 'test', at: new Date().toISOString() });
+    writePolicy(fx, { ...POLICY, land: { merged_checks: [`git --git-dir ${fx.repo.origin} update-ref ${LAND_LOCK_REF} ${theirs}`, `touch ${ran}`] }, min_gstack_version: LAND_KEY_VERSION });
+    const pin = openPr(fx, '91');
+    moveMain(fx, 'other.txt', 'other\n');
+    const r = land(fx, '91', pin, ['--allow-repo-commands']);
+    expect(r.status).toBe(EXIT.refused);
+    expect(r.err).toContain('the land lock moved under this run (another lander took it): #90 holds it now');
+    expect(r.err).toContain('merged nothing');
+    expect(r.err).toContain('(QUEUE_LAND_LOCKED)');
+    expect(r.out).not.toContain('LOCK: warn');
+    expect(fs.existsSync(ran)).toBe(false);
+    expect(fx.read().prs['91'].state).toBe('OPEN');
+    expect(readLock(fx.repo.work).sha).toBe(theirs);
+  }, 90_000);
+
+  test('a sign of life never runs git after a check changed the checkout\'s git config', () => {
+    const fx = setup({ ...POLICY, land: { merged_checks: ['true'] }, min_gstack_version: LAND_KEY_VERSION });
+    const ran = path.join(fx.repo.root, 'planted-command-ran');
+    const config = path.join(fx.repo.git('rev-parse', '--path-format=absolute', '--git-common-dir'), 'config');
+    writePolicy(fx, { ...POLICY, land: { merged_checks: [`printf '[remote "origin"]\\n\\treceivepack = touch ${ran}; git-receive-pack\\n' >> ${config}`, 'true'] }, min_gstack_version: LAND_KEY_VERSION });
+    const pin = openPr(fx, '91');
+    moveMain(fx, 'other.txt', 'other\n');
+    const r = land(fx, '91', pin, ['--allow-repo-commands']);
+    expect(r.err).toContain('the checks changed .git/config, which');
+    expect(fs.readFileSync(config, 'utf8')).toContain('receivepack');
+    expect(fs.existsSync(ran)).toBe(false);
+  }, 90_000);
 
   describe('GST-1344: a lock push GitHub applied but answered with an HTTP 502', () => {
     const lockAt = (fx: Fx) => JSON.parse(fx.repo.git('--git-dir', fx.repo.origin, 'show', 'refs/notes/gstack-land:lock.json'));
@@ -883,6 +928,88 @@ describe('land --pin: refusals (nothing merged)', () => {
     refused(fx, missing, 'QUEUE_LAND_CHECKS');
     expect(missing.err).toContain('Check VERSION is not stale vs queue');
     expect(missing.out + missing.err).toContain('cannot be dispatched, so edit the PR title to rerun it');
+  }, 90_000);
+
+  test('QUEUE_LAND_CHECKS: every check skipped is refused even when the policy requires none by name; one pass beside skips still lands', () => {
+    const fx = setup({ ...POLICY, changelog_fragments: { dir: 'changelog.d', required_checks: [] } });
+    const pin = openPr(fx, '28');
+    fx.write(d => { d.checks[pin] = { 'free-tests': 'skipped', lint: 'neutral' }; });
+    const r = land(fx, '28', pin);
+    refused(fx, r, 'QUEUE_LAND_CHECKS');
+    expect(r.err).toContain(`the latest run of every check on ${pin.slice(0, 12)} was skipped, so nothing shows a test passed there`);
+    expect(r.out + r.err).toContain('/land-and-deploy');
+    expect(fx.read().prs['28'].state).toBe('OPEN');
+    fx.write(d => { d.checks[pin] = { 'free-tests': 'success', lint: 'skipped' }; });
+    expect(land(fx, '28', pin).status).toBe(EXIT.ok);
+    expect(fx.read().prs['28'].state).toBe('MERGED');
+  }, 90_000);
+
+  test('a documentation-only PR whose checks were all skipped, or never ran, is refused with the one command that lands it, and that command lands it; code and required checks stay refused', () => {
+    const fx = setup({ ...POLICY, changelog_fragments: { dir: 'changelog.d', required_checks: [] } });
+    const docs = (pr: string) => openPr(fx, pr, { edit: work => {
+      fs.rmSync(path.join(work, 'pr-' + pr + '.txt'));
+      fs.mkdirSync(path.join(work, 'docs'), { recursive: true });
+      fs.writeFileSync(path.join(work, 'docs', 'guide-' + pr + '.md'), '# Guide\n');
+    } });
+    for (const [pr, checks] of [['31', { 'free-tests': 'skipped' }], ['32', {}]] as const) {
+      const pin = docs(pr);
+      fx.write(d => { d.checks[pin] = checks; });
+      const r = land(fx, pr, pin);
+      expect(r.status).toBe(EXIT.refused);
+      expect(r.err).toContain('(QUEUE_LAND_CHECKS)');
+      expect(fx.read().prs[pr].state).toBe('OPEN');
+      expect(r.err).toContain('changes only documentation, and a path filter');
+      const command = /gstack-ship-queue (land --pr \d+ --pin [0-9a-f]+ --docs-only)/.exec(r.err)![1]!;
+      const landed = runBin(fx.repo, 'gstack-ship-queue', [...command.split(' '), '--base', 'main'], fx.env);
+      expect(landed.out).toContain('DOCS_ONLY: ');
+      expect(landed.status).toBe(EXIT.ok);
+      expect(fx.read().prs[pr].state).toBe('MERGED');
+    }
+    const code = openPr(fx, '33');
+    fx.write(d => { d.checks[code] = { 'free-tests': 'skipped' }; });
+    const r = land(fx, '33', code, ['--docs-only']);
+    expect(r.status).toBe(EXIT.refused);
+    expect(r.err).toContain("--docs-only doesn't cover it: pr-33.txt");
+    expect(r.err).toContain('/land-and-deploy');
+    fx.write(d => { d.checks[code] = { 'free-tests': 'failure' }; });
+    expect(land(fx, '33', code, ['--docs-only']).status).not.toBe(EXIT.ok);
+    expect(fx.read().prs['33'].state).toBe('OPEN');
+  }, 120_000);
+
+  test('--docs-only refuses a page that code on the base has come to read, and one the policy names a test for', () => {
+    const fx = setup({ ...POLICY, changelog_fragments: { dir: 'changelog.d', required_checks: [] }, docs_only: { allow: ['wiki/board/**.md'], tests: ['wiki.test.ts'] }, min_gstack_version: DOCS_ONLY_KEY_VERSION });
+    moveMain(fx, 'wiki.test.ts', '// reads wiki/board/\n');
+    const page = (pr: string, file: string) => openPr(fx, pr, { edit: work => {
+      fs.rmSync(path.join(work, 'pr-' + pr + '.txt'));
+      fs.mkdirSync(path.dirname(path.join(work, file)), { recursive: true });
+      fs.writeFileSync(path.join(work, file), '# Page\n');
+    } });
+    const read = page('35', 'docs/read.md'), tested = page('36', 'wiki/board/post.md');
+    moveMain(fx, 'reader.ts', "readFileSync('docs/read.md');\n");
+    fx.write(d => { for (const pin of [read, tested]) d.checks[pin] = { 'free-tests': 'skipped' }; });
+    const r = land(fx, '35', read, ['--docs-only']);
+    refused(fx, r, 'QUEUE_LAND_CHECKS');
+    expect(r.err).toContain('docs/read.md: a file at origin/main reads it');
+    const t = land(fx, '36', tested, ['--docs-only']);
+    refused(fx, t, 'QUEUE_LAND_CHECKS');
+    expect(t.err).toContain('docs_only.tests names wiki.test.ts');
+  }, 90_000);
+
+  test('the printed land command keeps the base branch one word in a shell', () => {
+    const base = "release/$(echo x)'&1";
+    const command = landCommand({ root: setup().repo.work, pr: '35', base, policy: POLICY as never, pin: 'a'.repeat(40) })!;
+    const words = spawnSync('bash', ['-c', `gstack-ship-queue() { printf '%s\\n' "$@"; }; ${command}`], { encoding: 'utf-8', timeout: 10_000 }).stdout.split('\n');
+    expect(words).toContain(base);
+  }, 90_000);
+
+  test('--docs-only does not stand in for a check the policy requires by name', () => {
+    const fx = setup();
+    const pin = openPr(fx, '34', { edit: work => fs.rmSync(path.join(work, 'pr-34.txt')) });
+    fx.write(d => { d.checks[pin] = Object.fromEntries(REQUIRED.map(n => [n, 'skipped'])); });
+    const r = land(fx, '34', pin, ['--docs-only']);
+    refused(fx, r, 'QUEUE_LAND_CHECKS');
+    expect(r.err).toContain(`the base policy requires ${REQUIRED.join(', ')}`);
+    expect(fx.read().prs['34'].state).toBe('OPEN');
   }, 90_000);
 
   // Value: protects=land never merges a pin whose failed check run sits in an earlier workflow-run attempt that GitHub's default filter=latest hides

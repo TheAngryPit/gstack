@@ -53,11 +53,16 @@ test('OpenClaw renders native reviews, scoped memory and honest guard instructio
   expect(ship).toContain('head must be the commit you tested');
   const army = read('review','sections/review-army.md');
   expect(army).toContain('fingerprint');
-  for (const text of [army, read('autoplan'), read('spec'), read('document-release')]) {
+  expect(read('autoplan')).toContain('sections/native-review.md');
+  expect(read('autoplan')).not.toContain('~/.claude/skills/gstack/bin/gstack-autoplan');
+  for (const text of [army, read('autoplan', 'sections/native-review.md'), read('spec'), read('document-release')]) {
     expect(text).toContain('sessions_yield');
     expect(text).toContain('sessions_spawn');
     expect(text).not.toMatch(/codex exec|claude -p|collaboration\.spawn_agent/);
   }
+  const release = read('document-release');
+  expect(release.indexOf('Verify every changed documentation claim')).toBeGreaterThan(release.indexOf('## 3. Correct them'));
+  expect(release.indexOf('Verify every changed documentation claim')).toBeLessThan(release.indexOf('## 4. Finish'));
   expect(read('setup-gbrain')).toContain('existing OpenClaw MCP binding');
   expect(read('office-hours')).toContain('GBrain MCP connection');
   expect(read('review','sections/preamble.md')).toContain('Ask one decision at a time');

@@ -463,10 +463,8 @@ describe('TODOS-format.md reference consistency', () => {
 
   test('skills that write TODOs reference TODOS-format.md', () => {
     const ceoPlanContent = readSkillUnion('plan-ceo-review'); // carved: TODOS-format ref moved to section
-    const engPlanContent = readSkillUnion('plan-eng-review');
 
     expect(ceoPlanContent).toContain('TODOS-format.md');
-    expect(engPlanContent).toContain('TODOS-format.md');
   });
 });
 
@@ -891,23 +889,15 @@ describe('Codex skill', () => {
     for (const gone of ['Claude edge-case audit', '--pass structured', 'Specialist Dispatch']) expect(content).not.toContain(gone);
   });
 
-  test('codex-host review keeps a Claude outside voice, and codex-host ship runs no outside voice', () => {
+  test('codex-host review gates a native edge-case reviewer, and codex-host ship runs no outside voice', () => {
     const content = readCodexSkillUnion('review');
     expect(content).not.toMatch(/codex\s+(?:exec|review)\s/);
-    expect(content).toContain('gstack-claude-code');
+    expect(content).not.toContain('gstack-claude-code');
+    expect(content).toContain('Codex independent review: independent edge-case review');
+    expect(content).toContain('CODEX_REVIEW_MODE: enabled');
     expect(content).toContain('codex_reviews');
     expect(content).toContain('edge-case-audit');
     expect(readCodexSkillUnion('ship')).not.toMatch(/codex\s+(?:exec|review)\s|gstack-review-log --start/);
-  });
-
-  test('codex integration in /plan-eng-review offers plan critique', () => {
-    // Carved skill: the Codex outside-voice plan critique lives in
-    // sections/review-sections.md — read the skeleton+sections union. (The
-    // skeleton alone used to match "Codex" only via an inline-bash comment
-    // that the gstack-skill-start consolidation removed.)
-    const content = readSkillUnion('plan-eng-review');
-    expect(content).toContain('Codex');
-    expect(content).toContain('codex exec');
   });
 
   // D5 regression guard: the Codex outside voice is default-on, not opt-in. A future
@@ -916,7 +906,7 @@ describe('Codex skill', () => {
   // sections/review-sections.md (the skeleton points at it). plan-design-review uses
   // DESIGN_OUTSIDE_VOICES, not CODEX_PLAN_REVIEW, so it is excluded here.
   test('plan reviews run the Codex outside voice default-on (no opt-in question)', () => {
-    for (const skill of ['plan-eng-review', 'plan-ceo-review', 'plan-devex-review']) {
+    for (const skill of ['plan-ceo-review', 'plan-devex-review']) {
       const content = fs.readFileSync(
         path.join(ROOT, skill, 'sections', 'review-sections.md'), 'utf-8');
       expect(content).not.toContain('Want an outside voice');
@@ -925,14 +915,18 @@ describe('Codex skill', () => {
     }
   });
 
-  test('/document-release includes the default-on Codex documentation review', () => {
-    // The doc-review renders into the carved release-body section (kept out of the
-    // always-loaded skeleton to respect the skeleton-byte budget).
-    const content = fs.readFileSync(
-      path.join(ROOT, 'document-release', 'sections', 'release-body.md'), 'utf-8');
-    expect(content).toContain('Codex Documentation Review (default-on)');
-    expect(content).toContain('CODEX_MODE');
-    expect(content).toContain('codex-doc-review');
+  test('/document-release reconciles every commit before finishing, without a retired external pass', () => {
+    const content = readSkillUnion('document-release');
+    expect(content).toMatch(/every line has its docs corrected or says .none./);
+    expect(content).toContain("Run the project's docs checks");
+    expect(content).not.toMatch(/release-body\.md|codex-doc-review|codex exec/);
+  });
+
+  test('setup checks the GBrain smoke write through the notes guard', () => {
+    for (const content of [readSkillUnion('setup-gbrain'), readCodexSkillUnion('setup-gbrain')]) {
+      expect(content).toContain('bin/gstack-gbrain put "$SLUG" --source default');
+      expect(content).not.toMatch(/(^|\s)gbrain put "\$SLUG"/m);
+    }
   });
 
   test('codex-host document-release uses native review and keeps the historical log identifier', () => {

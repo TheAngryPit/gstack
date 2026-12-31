@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 import type { TemplateContext } from './types';
-import { generateCodexNativeReview } from './codex-native-review';
 import { replaceBlock } from './native-template-utils';
 
 export function adaptAutoplan(text: string, ctx: TemplateContext, source: string): string {
@@ -10,12 +9,11 @@ export function adaptAutoplan(text: string, ctx: TemplateContext, source: string
   const research = driver.match(/^## Research first\n[\s\S]+?(?=^## The default run$)/m)?.[0];
   if (!research) throw new Error('Autoplan research anchor drift');
   const start = '## 4. One read by another model';
-  const review = generateCodexNativeReview(ctx, 'independent plan review');
   const native = replaceBlock(text, start, '## 5. One approval step', `## 4. One independent read
 
 Respect the existing codex_reviews switch. If disabled, record review_not_run and the reason. Otherwise:
 
-${review}
+Read \`sections/native-review.md\` beside this skill and follow its native reviewer contract before dispatch.
 
 For each finding record what changed or why you kept it under ## Review record. Bring serious disagreements to the owner. Never claim another model family reviewed the plan without evidence. If independent review is unavailable, disclose the gap. A required review stays pending until completed or waived.
 
@@ -23,7 +21,7 @@ Send the finished plan to the local approval gate. The tool records outside cove
 
 \`\`\`bash
 RUN="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/autoplan/$(date +%Y%m%d-%H%M%S)-$$"
-~/.claude/skills/gstack/bin/gstack-autoplan next --no-outside --out "$RUN" --plan "<ACTIVE_PLAN>"
+"${ctx.paths.binDir}"/gstack-autoplan next --no-outside --out "$RUN" --plan "<ACTIVE_PLAN>"
 \`\`\``);
   return native
     .replace('Read "Research first" in that `DRIVER.md`', 'follow Research first below')
