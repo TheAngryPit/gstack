@@ -60,7 +60,7 @@ import { generateFlowAudit } from './flow-audit';
 import { USER_TEXT_RULE } from '../../lib/user-text-rule';
 
 export const RESOLVERS: Record<string, ResolverFn> = {
-  AUTOPLAN_NATIVE_REVIEW: ctx => ['codex', 'openclaw'].includes(ctx.host) ? generateCodexNativeReview(ctx, 'independent plan review') : '',
+  AUTOPLAN_NATIVE_REVIEW: ctx => ['codex', 'openclaw'].includes(ctx.host) ? generateCodexNativeReview(ctx, 'independent plan review') : 'This section applies to Codex and OpenClaw. Other hosts follow their own review procedure.',
   NATIVE_OPINION_MODES: generateNativeOpinionModes,
   GBRAIN_HOST_MCP: generateGBrainHostMcp,
   GBRAIN_HOST_INTRO: generateGBrainHostIntro,
