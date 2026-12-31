@@ -94,6 +94,14 @@ describe('core Wave 2b body budget (autoplan & ship <=2,000 core tokens)', () =>
       expect(exclPreambleBytes).toBeLessThanOrEqual(CORE_EXCL_PREAMBLE_BYTE_BUDGET);
       expect(estTokens).toBeLessThanOrEqual(CORE_EST_TOKEN_BUDGET);
       expect(Buffer.byteLength(codex)).toBeLessThan(CODEX_TOTAL_BYTE_BUDGET);
+      if (spec.name === 'autoplan') {
+        expect(codex).toContain('sections/native-review.md');
+        expect(codex).not.toContain('~/.claude/skills/gstack/bin/gstack-autoplan');
+        const section = fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/sections/native-review.md'), 'utf8');
+        expect(section).toContain('fork_turns: "none"');
+        expect(section).toContain('review_not_run');
+        expect(section).toContain('Do not install another CLI');
+      }
 
       for (const marker of spec.mustContainSkeleton) {
         expect(claude, `${spec.name}/SKILL.md missing "${marker}"`).toContain(marker);

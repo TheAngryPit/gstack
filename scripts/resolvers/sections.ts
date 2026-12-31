@@ -35,7 +35,7 @@ const CARVED_ON_EVERY_HOST = ['ship', 'plan-ceo-review', 'office-hours', 'review
 export const SKILL_BYTE_CEILING = 160_000;
 
 export function usesLazySections(host: Host, skill: string): boolean {
-  return host === 'claude' || host === 'codex' || CARVED_ON_EVERY_HOST.includes(skill);
+  return host === 'claude' || host === 'codex' || (host === 'openclaw' && skill === 'autoplan') || CARVED_ON_EVERY_HOST.includes(skill);
 }
 
 /**

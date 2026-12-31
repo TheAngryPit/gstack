@@ -156,7 +156,10 @@ describe.skipIf(!usable && !required)('real codex reads the hooks.json gstack wr
     const [routed] = await codexAgainstStub('please review my changes');
     const hinted = /this request fits the ([A-Za-z0-9_:-]+) skill/.exec(routed ?? '')?.[1];
     expect(hinted).toBe('review');
-    expect(routed).toContain(`- ${hinted}: Review a diff before it lands. (file: `);
+    const request = JSON.parse(routed);
+    const catalog = request.input.flatMap((item: any) => item.content ?? [])
+      .map((part: any) => part.text ?? '').find((text: string) => text.includes('<skills_instructions>'));
+    expect(catalog).toMatch(/- review: (?:Review a diff before it lands\. )?\(file: [^)]+\/gstack-review\/SKILL\.md\)/);
     expect((await codexAgainstStub(`$${hinted} look at this`)).join('\n')).toContain('REAL_CODEX_SKILL_BODY');
     expect((await codexAgainstStub('$gstack-review look at this')).join('\n')).not.toContain('REAL_CODEX_SKILL_BODY');
   }, 200_000);

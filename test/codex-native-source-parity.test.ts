@@ -50,7 +50,9 @@ describe('original source to native obligations', () => {
     git('merge-base', '--is-ancestor', ORIGINAL, 'HEAD');
     expect(git('show', `${ORIGINAL}:VERSION`).trim()).toBe(JSON.parse(read('codex-parity.json')).upstream_version);
     expect(paths.length).toBeGreaterThan(0);
-    expect(read('VERSION').trim()).toBe(JSON.parse(read('codex-parity.json')).upstream_version);
+    const forkBase = git('merge-base', 'HEAD', 'origin/main').trim();
+    expect(read('VERSION').trim()).toBe(git('show', `${forkBase}:VERSION`).trim());
+    expect(read('docs/upstream-1.116.2.md')).toContain(ORIGINAL);
     for (const path of paths) {
       const text = read(path);
       for (const host of ['claude', 'factory', 'kiro', 'opencode', 'slate', 'cursor', 'copilot', 'openclaw', 'hermes', 'gbrain']) {
@@ -68,6 +70,10 @@ describe('original source to native obligations', () => {
           continue;
         }
         if (host === 'openclaw' && /^(autoplan|spec|plan-[^/]+|careful|freeze|unfreeze|guard|setup-gbrain)\//.test(path)) continue;
+        if (host === 'openclaw' && path === 'document-release/SKILL.md.tmpl') {
+          expect(adaptNativeTemplate(text, ctx('document-release', host), path)).toContain('{{CODEX_DOC_REVIEW}}');
+          continue;
+        }
         expect(adaptNativeTemplate(text, ctx(path.split('/')[0], host), path)).toBe(text);
       }
     }
@@ -83,10 +89,13 @@ describe('original source to native obligations', () => {
       expect(native).toContain(plan);
       expect(native).toContain('## Research first');
       expect(native).toContain('gstack-autoplan prior-art check');
-      expect(native).toContain(host === 'codex' ? 'fork_turns: "none"' : 'sessions_spawn');
+      expect(native).toContain('sections/native-review.md');
+      const review = RESOLVERS.AUTOPLAN_NATIVE_REVIEW(ctx('autoplan', host));
+      expect(review).toContain(host === 'codex' ? 'fork_turns: "none"' : 'sessions_spawn');
       expect(native).not.toMatch(/gstack-autoplan run|DRIVER\.md|ExitPlanMode/);
       expect(native).toContain('review_not_run');
       expect(native).toContain('gstack-autoplan next --no-outside');
+      expect(native).toContain('"$GSTACK_BIN"/gstack-autoplan next --no-outside');
       expect(native.match(/## 5\. One approval step/g)).toHaveLength(1);
       expect(native).toContain('**STOP** and wait for the reply');
       expect(native).toContain('--gate-rev <n>');

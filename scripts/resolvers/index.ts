@@ -26,6 +26,7 @@ import { generateReviewDashboard, generatePlanFileReviewReport } from './review-
 import { generatePlanReviewApprovalCheck, generateExitPlanModeGate } from './plan-gates';
 import { generateAntiShortcutClause, generateSpecReviewLoop, generateBenefitsFrom } from './spec-review';
 import { generateCodexSecondOpinion, generateAdversarialStep, generateCodexPlanReview, generateCodexDocReview } from './outside-voice-steps';
+import { generateCodexNativeReview } from './codex-native-review';
 import { generateImplementationModelHandoff } from './plan-review';
 import { generateSlugEval, generateSlugSetup, generateBaseBranchDetect, generateBaseBranchDetectCompact, generateDeployBootstrap, generateCoAuthorTrailer, generateCodexWebSearchFlag, generateCodexModelConfigFlag, generateCodexReviewModelConfigFlag, generateClaudeModelFlag, generateSetupCommand } from './utility';
 import { generateLearningsSearch, generateLearningsLog } from './learnings';
@@ -59,6 +60,7 @@ import { generateFlowAudit } from './flow-audit';
 import { USER_TEXT_RULE } from '../../lib/user-text-rule';
 
 export const RESOLVERS: Record<string, ResolverFn> = {
+  AUTOPLAN_NATIVE_REVIEW: ctx => ['codex', 'openclaw'].includes(ctx.host) ? generateCodexNativeReview(ctx, 'independent plan review') : '',
   NATIVE_OPINION_MODES: generateNativeOpinionModes,
   GBRAIN_HOST_MCP: generateGBrainHostMcp,
   GBRAIN_HOST_INTRO: generateGBrainHostIntro,
