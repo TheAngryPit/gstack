@@ -81,7 +81,14 @@ ${nativeWorker}
 Give each worker a bounded task, ownership and proof requirement. The
 coordinator integrates results and preserves all human gates.`;
   }
-  if (ctx.skillName === 'ship') text = adaptShipWorkers(text, ctx, source);
+  if (ctx.skillName === 'ship') {
+    text = adaptShipWorkers(text, ctx, source);
+    if (source.endsWith('/SKILL.md.tmpl')) {
+      const anchor = '# Ship';
+      if (text.split(anchor).length !== 2) throw new Error('Native ship heading drift');
+      text = text.replace(anchor, `${anchor}\n\nA run that executed no tests isn't a pass. Record the tested commit and test outcome. If the commit changes after testing, test the new revision before claiming it passed. Merge only if the person asked for it or the existing authorization covers it. A request to open a PR alone does not authorize a merge or release. When the policy requires independent readers, wait for their completed reviews. Without readers it stays a draft; report that coverage is missing.`);
+    }
+  }
   if (ctx.skillName === 'spec' && source.endsWith('/SKILL.md.tmpl')) {
     text = text.replace('optionally spawns a Claude Code agent', 'optionally dispatches a native Codex worker');
   }
