@@ -115,6 +115,18 @@ describe('plan report persistence precedes completion logging', () => {
     try {
       const generated = await runGeneration({ host: 'all', outputRoot, contentLinkRoot: null, log: () => {} });
       expect(generated.exitCode, JSON.stringify(generated.diagnostics)).toBe(0);
+      const eng = generated.artifacts.filter(a => a.kind === 'skill' && /(^|\/)(gstack-)?plan-eng-review\/SKILL\.md$/.test(a.relativePath));
+      expect(eng.map(a => a.host).sort()).toEqual(ALL_HOST_CONFIGS.map(h => h.name).sort());
+      for (const item of eng) {
+        const text = readFileSync(join(outputRoot, item.relativePath), 'utf8');
+        ordered(text, ['Ask each as its own question', '## Finish', '"skill":"plan-eng-review"', '"unresolved":N', 'otherwise `issues_open`']);
+        expect(text).not.toMatch(/review-sections\.md|gstack-claude-code|codex exec/);
+        if (item.host === 'codex' || item.host === 'openclaw') {
+          ordered(text, ['Keep unanswered choices pending', '## Native review and test value', 'Record decisions the operator actually made', '## Finish', '"skill":"plan-eng-review"', '## Review Readiness Dashboard']);
+          expectAll(text, [/Reviewer agreement is evidence, never approval/, /independent change its own decision/, /keeping the implementation, tests and docs/, /Recheck capacity and dependencies/, /without silently cutting scope/]);
+          expect(text).not.toContain('take your recommendation and write it into the plan');
+        }
+      }
       // A carved skill carries the report in sections/review-sections.md (every
       // host since C4 for plan-ceo-review); an inlined one in its SKILL.md.
       const isSection = (artifact: typeof generated.artifacts[number]) => artifact.kind === 'section'
@@ -141,44 +153,38 @@ describe('plan report persistence precedes completion logging', () => {
 
 // These checks cover generated instructions, not native model compliance.
 describe('outside-voice commitment queue', () => {
-  test('Eng selects the other provider and preserves explicit native fallback on every host', () => {
+  test('CEO challenge preserves explicit fallback and native reviewers across hosts', () => {
     for (const host of ALL_HOST_CONFIGS) {
-      const eng = generateCodexPlanReview({ host: host.name, paths: HOST_PATHS[host.name]!, skillName: 'plan-eng-review' } as TemplateContext);
+      const challenge = generateCodexPlanReview({ host: host.name, paths: HOST_PATHS[host.name]!, skillName: 'plan-ceo-review' } as TemplateContext);
       if (host.name === 'codex') {
-        expect(eng).toContain('Native Codex independent plan challenge');
-        expect(eng).toContain('Native reviewer findings');
-        expect(eng).toContain('review_not_run');
-        expect(eng).toContain('unless this particular review was explicitly required');
-        expect(eng).not.toContain('gstack-claude-code');
-        expect(eng).not.toContain('codex exec');
+        expect(challenge).toContain('Native Codex independent plan challenge');
+        expect(challenge).toContain('Integrate reviewer findings');
+        expect(challenge).toContain('review_not_run');
+        expect(challenge).toContain('unless this particular review was explicitly required');
+        expect(challenge).not.toContain('gstack-claude-code');
+        expect(challenge).not.toContain('codex exec');
         continue;
       }
       const provider = 'Codex';
       const mismatch = 'under_current_harness';
-      // B1: the heading also admits `unverified`.
-      expect(eng).toContain('**If `CODEX_MODE: ready`');
-      expect(eng).toContain(`— run ${provider}:**`);
-      const fallback = compactProse(eng.slice(eng.indexOf('**Native fallback —'), eng.indexOf('**Bounded outside-voice wait')));
-      const routing = eng.slice(eng.indexOf('**Outcome routing:**'), eng.indexOf('**Disabled is a terminal branch'));
-      const preflight = eng.match(/```bash\n([\s\S]*?)\n```/)![1];
+      expect(challenge).toContain('**If `CODEX_MODE: ready`');
+      expect(challenge).toContain(`— run ${provider}:**`);
+      const fallback = compactProse(challenge.slice(challenge.indexOf('**Native fallback —'), challenge.indexOf('**Bounded outside-voice wait')));
+      const routing = challenge.slice(challenge.indexOf('**Outcome routing:**'), challenge.indexOf('**Record the disabled outcome'));
+      const preflight = challenge.match(/```bash\n([\s\S]*?)\n```/)![1];
       expect(preflight).toContain(mismatch);
       expectAll(routing, [/any other mode \(`not_installed`, `offline`, `under_current_harness`\)/i, /outside execution or output validation fails/i, /then use Native fallback/i]);
-      const bounded = eng.slice(eng.indexOf('**Bounded outside-voice wait'), eng.indexOf('**Cross-model tension:**'));
+      const bounded = challenge.slice(challenge.indexOf('**Bounded outside-voice wait'), challenge.indexOf('**Cross-model tension:**'));
       expectMentions(bounded, [['never', 'supplies', 'coverage']], 'bounded');
-      expect(eng).toMatch(/SOURCE=in-host, OUTSIDE_STATUS=unavailable, and STATUS=clean or issues_found/);
-      expect(eng).toMatch(/findings are the reviewer's/i);
-      expect(fallback).toMatch(/disabled means no replacement/i);
-      if (host.name === 'codex') {
-        expect(eng).toContain('gstack-claude-code');
-        expect(eng).not.toContain('codex exec');
-      } else {
-        expect(eng).toContain('codex exec');
-        expect(eng).toContain('_CODEX_OUT=$("$_CODEX_PROBE" role-ready exec) || exit $?');
-      }
+      expect(challenge).toMatch(/SOURCE=in-host, OUTSIDE_STATUS=unavailable, and STATUS=clean or issues_found/);
+      expect(challenge).toMatch(/findings are the reviewer's/i);
+      expect(fallback).toContain('without dispatching');
+      expect(challenge).toContain('codex exec');
+      expect(challenge).toContain('_CODEX_OUT=$("$_CODEX_PROBE" role-ready exec) || exit $?');
     }
   });
 
-  const skills = ['plan-ceo-review', 'plan-eng-review', 'plan-devex-review'];
+  const skills = ['plan-ceo-review', 'plan-devex-review'];
   for (const host of ALL_HOST_CONFIGS) {
     test(`${host.name}: separates changed commitments and preserves scope revision choices`, () => {
       for (const skillName of skills) {
@@ -232,20 +238,6 @@ describe('outside-voice commitment queue', () => {
           expect(skeleton).toContain('`D<N> — <ROW-ID>: <one-line question>`');
           expectAll(skeleton, [/ask one row per call/i, /literally with the verified fields/i, /ROW-ID identifies the pending choice/i,
             /save the answer reference and scope/i, /amend only authorized work/i]);
-          continue;
-        }
-        if (skillName === 'plan-eng-review') {
-          expectAll(queue, [/run every (?:outside finding|native reviewer finding) through the same Decision procedure/i, /record the reviewer and evidence/i,
-            /agreement between reviewers is evidence, not approval/i, /new or reopened choices still need their own answers/i,
-            /identify one independently answerable change before building its alternatives/i,
-            /keep necessary code, tests and docs for one approved behavior together/i,
-            /does not resolve the finding's other pending rows/i, /challenges wait for its final gate/i]);
-          if (host.name === 'codex') {
-            expect(queue).toMatch(/staged/i);
-            expect(queue).not.toContain('four-option menus instead of the ordinary 2-3 options');
-          } else {
-            expect(queue).toMatch(/four-option menus instead of the ordinary 2-3 options/i);
-          }
           continue;
         }
         ordered(queue, ['1. **Ground the evidence.**', '2. **Classify the finding.**',

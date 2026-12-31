@@ -69,7 +69,7 @@ const POLARITY: Record<string, 'fail-closed' | 'fail-open'> = {
   'design-gemini': 'fail-open',
   'update-check': 'fail-open',
   'community-dashboard': 'fail-open',
-  'git-class user ops (artifacts-init, brain-restore)': 'fail-open',
+  'git-class user ops (artifacts-init, brain-restore, session-update)': 'fail-open',
   'context-bill --exact': 'fail-open',
 };
 
@@ -400,14 +400,17 @@ describe('egress receipt wiring tripwire', () => {
   });
 
   test('polarity table names every wired sink exactly once per polarity', () => {
+    expect(read('bin/gstack-design-detect.ts')).toContain('gstack-design-detect was removed');
+    expect(read('bin/gstack-design-detect.ts')).not.toMatch(/fetch\(|curl |https?:\/\//);
+    expect(read('bin/gstack-session-update-legacy')).toContain('_receipted_git open session-update');
+    expect(exists('bin/gstack-security-dashboard')).toBe(false);
     const closed = Object.entries(POLARITY).filter(([, p]) => p === 'fail-closed').map(([s]) => s);
     const open = Object.entries(POLARITY).filter(([, p]) => p === 'fail-open').map(([s]) => s);
     expect(closed.sort()).toEqual([
       'brain-sync',
       'browse-tunnel (ngrok)',
-      'design-detect-engine-download',
-      'gbrain-codex',
       'distill-free-text',
+      'gbrain-codex',
       'gbrain-mcp-verify',
       'gbrain-sync',
       'memorable-recall',
@@ -421,7 +424,6 @@ describe('egress receipt wiring tripwire', () => {
       'design-gemini',
       'design-openai',
       'git-class user ops (artifacts-init, brain-restore, session-update)',
-      'security-dashboard',
       'update-check',
     ]);
   });

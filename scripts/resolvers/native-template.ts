@@ -2,7 +2,7 @@ import { openClawTemplate, openClawWorker } from './openclaw-native';
 import type { TemplateContext } from './types';
 import { adaptAutoplan } from './autoplan';
 import { replaceBlock } from './native-template-utils';
-import { nativeDocReview } from './codex-native-workflows';
+import { nativeDisabledReviewGate, nativeDocReview } from './codex-native-workflows';
 import { generateReviewDashboard } from './review-dashboard';
 import { generateTestValueBar } from './test-value';
 import { generateCodexNativeReview } from './codex-native-review';
@@ -26,23 +26,37 @@ function adaptEngReview(text: string, ctx: TemplateContext, source: string): str
   if (ctx.skillName !== 'plan-eng-review' || !source.replaceAll('\\', '/').endsWith('/SKILL.md.tmpl')) return text;
   const anchor = '# Make the plan ready to build';
   if (text.split(anchor).length !== 2) throw new Error('Native engineering review heading drift');
+  const finish = '## Finish';
+  const unanswered = 'If nobody can answer, take your recommendation and write it into the plan.';
+  if (text.split(finish).length !== 2 || !text.includes(unanswered)) throw new Error('Engineering decision gate drift');
+  const [plan, closing] = text.replace(unanswered, 'Keep unanswered choices pending. A recommendation is not approval.').split(finish);
+  const gate = ctx.host === 'codex' ? nativeDisabledReviewGate(ctx, 'codex-plan-review', 'plan-review') : '';
   const reviewer = generateCodexNativeReview(ctx, 'engineering plan review');
-  return `${text}\n\n## Native review and test value\n\nUse the native independent reviewer when the applicable workflow requires it and dispatch is authorized. A missing, disabled or failed review is not a clean result. ${reviewer}\n\n${generateTestValueBar(ctx, ['audit'])}\n\nRecord decisions the operator actually made and the evidence supporting the plan. If there are no unresolved decisions, write NO UNRESOLVED DECISIONS. Otherwise list them and their affected next actions. Preserve prior decisions; an unresolved unrelated choice does not block approved work.\n\n${generateReviewDashboard(ctx)}\n`;
+  return `${plan.trimEnd()}\n\n## Native review and test value\n\nUse the native independent reviewer when the applicable workflow requires it and dispatch is authorized. A missing, disabled or failed review is not a clean result.\n\n${gate}\n\n${reviewer}\n\n${generateTestValueBar(ctx, ['audit'])}\n\nRecord decisions the operator actually made and the evidence supporting the plan. Reviewer agreement is evidence, never approval. Give each independent change its own decision, keeping the implementation, tests and docs for one behavior together. Keep other choices fixed. Recheck capacity and dependencies after changes and surface conflicts without silently cutting scope. If there are no unresolved decisions, write NO UNRESOLVED DECISIONS. Otherwise list them and their affected next actions. Preserve prior decisions; an unresolved unrelated choice does not block approved work.\n\n${finish}${closing.trimEnd()}\n\n${generateReviewDashboard(ctx)}`;
 }
 
 /** Adapt dispatch at the source-template seam; all other hosts keep original bytes. */
 export function adaptNativeTemplate(text: string, ctx: TemplateContext, source: string): string {
+  source = source.replaceAll('\\', '/');
+  if (ctx.host === 'openclaw' && ctx.skillName === 'land-and-deploy' && source.endsWith('/SKILL.md.tmpl')) {
+    const merge = '## 1. Merge';
+    if (text.split(merge).length !== 2) throw new Error('OpenClaw merge gate drift');
+    text = text.replace(merge, merge + '\n\nIf harm would survive a revert, follow `~/.openclaw/skills/gstack/review/second-look.md` before merging.');
+  }
+  if ((ctx.host === 'codex' || ctx.host === 'openclaw') && ctx.skillName === 'ship') {
+    text = adaptShipWorkers(text, ctx, source);
+    if (source.endsWith('/SKILL.md.tmpl')) {
+      const anchor = '# Ship';
+      if (text.split(anchor).length !== 2) throw new Error('Native ship heading drift');
+      text = text.replace(anchor, `${anchor}\n\nA run that executed no tests isn't a pass. Record the tested commit and test outcome. The PR head must be the commit you tested. If the commit changes after testing, test the new revision before claiming it passed. Merge only if the person asked for it or the existing authorization covers it. A request to open a PR alone does not authorize a merge or release. When the policy requires independent readers, wait for their completed reviews. Without readers it stays a draft; report that coverage is missing.`);
+    }
+  }
   if (ctx.host === 'openclaw') {
-    if (ctx.skillName === 'ship') return adaptShipWorkers(text, ctx, source.replaceAll('\\', '/'));
     if (ctx.skillName === 'autoplan') text = adaptAutoplan(text, ctx, source.replaceAll('\\', '/')).replaceAll(/\bCodex\b/g, 'OpenClaw');
     return adaptEngReview(openClawTemplate(text, ctx, source), ctx, source);
   }
   if (ctx.host !== 'codex') return text;
   text = adaptEngReview(text, ctx, source);
-  // `path.relative()` uses backslashes on Windows. Normalize the source key
-  // before matching host-specific template paths so the same Codex adapters
-  // run on every platform.
-  source = source.replaceAll('\\', '/');
   if (ctx.skillName === 'eval-plan') {
     text = text.replace('say `claude -p` on a seat', 'for example an explicitly authorized subscription transport');
   }
@@ -92,14 +106,6 @@ ${nativeWorker}
 
 Give each worker a bounded task, ownership and proof requirement. The
 coordinator integrates results and preserves all human gates.`;
-  }
-  if (ctx.skillName === 'ship') {
-    text = adaptShipWorkers(text, ctx, source);
-    if (source.endsWith('/SKILL.md.tmpl')) {
-      const anchor = '# Ship';
-      if (text.split(anchor).length !== 2) throw new Error('Native ship heading drift');
-      text = text.replace(anchor, `${anchor}\n\nA run that executed no tests isn't a pass. Record the tested commit and test outcome. If the commit changes after testing, test the new revision before claiming it passed. Merge only if the person asked for it or the existing authorization covers it. A request to open a PR alone does not authorize a merge or release. When the policy requires independent readers, wait for their completed reviews. Without readers it stays a draft; report that coverage is missing.`);
-    }
   }
   if (ctx.skillName === 'spec' && source.endsWith('/SKILL.md.tmpl')) {
     text = text.replace('optionally spawns a Claude Code agent', 'optionally dispatches a native Codex worker');
@@ -439,7 +445,7 @@ smallest pending decision; never auto-approve, stage or publish.`);
     const oldSkillPath = 'Read `${HOME}/.claude/skills/gstack/document-release/SKILL.md` and its sections.';
     if (!text.includes(oldSkillPath)) throw new Error('Native ship documentation skill-path anchor drift');
     text = text.replace(oldSkillPath,
-      'Read the installed ' + host + ' /document-release skill and its audit-scope/release-body sections; use the host-installed path, never ~/.claude.');
+      'Read the installed ' + host + ' /document-release skill in full; use the host-installed path, never ~/.claude.');
     const oldSpawn = 'Prefix gstack-skill-start with `GSTACK_SESSION_KIND=spawned `.';
     if (!text.includes(oldSpawn)) throw new Error('Native ship documentation spawn-marker anchor drift');
     text = text.replace(oldSpawn,

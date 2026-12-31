@@ -889,10 +889,12 @@ describe('Codex skill', () => {
     for (const gone of ['Claude edge-case audit', '--pass structured', 'Specialist Dispatch']) expect(content).not.toContain(gone);
   });
 
-  test('codex-host review keeps a Claude outside voice, and codex-host ship runs no outside voice', () => {
+  test('codex-host review gates a native edge-case reviewer, and codex-host ship runs no outside voice', () => {
     const content = readCodexSkillUnion('review');
     expect(content).not.toMatch(/codex\s+(?:exec|review)\s/);
-    expect(content).toContain('gstack-claude-code');
+    expect(content).not.toContain('gstack-claude-code');
+    expect(content).toContain('Codex independent review: independent edge-case review');
+    expect(content).toContain('CODEX_REVIEW_MODE: enabled');
     expect(content).toContain('codex_reviews');
     expect(content).toContain('edge-case-audit');
     expect(readCodexSkillUnion('ship')).not.toMatch(/codex\s+(?:exec|review)\s|gstack-review-log --start/);
@@ -913,14 +915,18 @@ describe('Codex skill', () => {
     }
   });
 
-  test('/document-release includes the default-on Codex documentation review', () => {
-    // The doc-review renders into the carved release-body section (kept out of the
-    // always-loaded skeleton to respect the skeleton-byte budget).
-    const content = fs.readFileSync(
-      path.join(ROOT, 'document-release', 'sections', 'release-body.md'), 'utf-8');
-    expect(content).toContain('Codex Documentation Review (default-on)');
-    expect(content).toContain('CODEX_MODE');
-    expect(content).toContain('codex-doc-review');
+  test('/document-release reconciles every commit before finishing, without a retired external pass', () => {
+    const content = readSkillUnion('document-release');
+    expect(content).toMatch(/every line has its docs corrected or says .none./);
+    expect(content).toContain("Run the project's docs checks");
+    expect(content).not.toMatch(/release-body\.md|codex-doc-review|codex exec/);
+  });
+
+  test('setup checks the GBrain smoke write through the notes guard', () => {
+    for (const content of [readSkillUnion('setup-gbrain'), readCodexSkillUnion('setup-gbrain')]) {
+      expect(content).toContain('bin/gstack-gbrain put "$SLUG" --source default');
+      expect(content).not.toMatch(/(^|\s)gbrain put "\$SLUG"/m);
+    }
   });
 
   test('codex-host document-release uses native review and keeps the historical log identifier', () => {

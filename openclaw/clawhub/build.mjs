@@ -1,7 +1,7 @@
 import { existsSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { CREW_SKILLS, RETIRED_SKILLS } from '../../scripts/discover-skills.ts';
+import { RETIRED_SKILLS } from '../../scripts/discover-skills.ts';
 
 const source = import.meta.dir;
 const root = resolve(source, '../..');
@@ -31,7 +31,7 @@ write('openclaw.plugin.json', {
 });
 
 const dirs = join(render, '.openclaw/skills');
-const excluded = new Set([...RETIRED_SKILLS, ...CREW_SKILLS]);
+const excluded = new Set([...RETIRED_SKILLS, 'captain']);
 const routes = new Map();
 for (const dir of readdirSync(dirs).sort()) {
   if (excluded.has(dir.replace(/^gstack-/, ''))) continue;

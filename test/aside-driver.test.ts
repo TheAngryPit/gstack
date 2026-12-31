@@ -257,7 +257,7 @@ describe('Aside driver contract ({{ASIDE_SETUP}})', () => {
       // Both ways out stay reachable: opted out, and Aside not installed (empty PATH dir).
       const sh = shells[0];
       const optOut = spawnSync(sh, ['-c', setupProbe], { env: { ...isolatedEnv(base), GSTACK_SKIP_ASIDE: '1', GSTACK_PLATFORM: 'Darwin' }, encoding: 'utf8', timeout: 30_000 });
-      expect(optOut.stdout.trim()).toBe('NEEDS_ASIDE: Darwin');
+      expect(optOut.stdout.trim()).toBe("ASIDE_SKIPPED: GSTACK_SKIP_ASIDE=1 (don't offer Aside)");
       const noAside = spawnSync(sh, ['-c', setupProbe], { env: { ...isolatedEnv(shellPath(path.join(dir, 'gt')), path.join(dir, 'no-home')), GSTACK_PLATFORM: 'Linux' }, encoding: 'utf8', timeout: 30_000 });
       expect(noAside.stdout.trim()).toBe('NEEDS_ASIDE: Linux');
       // E7 (#2902): installed only at ~/.local/bin (not on the macOS login PATH) is still found, and named.

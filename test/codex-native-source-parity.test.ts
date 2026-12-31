@@ -54,6 +54,15 @@ describe('original source to native obligations', () => {
     for (const path of paths) {
       const text = read(path);
       for (const host of ['claude', 'factory', 'kiro', 'opencode', 'slate', 'cursor', 'copilot', 'openclaw', 'hermes', 'gbrain']) {
+        if (host === 'openclaw' && ['ship/SKILL.md.tmpl', 'land-and-deploy/SKILL.md.tmpl'].includes(path)) {
+          const rendered = adaptNativeTemplate(text, ctx(path.split('/')[0], host), path);
+          const added = path.startsWith('ship/')
+            ? /\n\nA run that executed no tests [^\n]+head must be the commit you tested\.[^\n]+PR alone does not authorize a merge or release\.[^\n]+/
+            : /\n\nIf harm would survive a revert, follow `~\/.openclaw\/skills\/gstack\/review\/second-look.md` before merging\./;
+          expect(rendered).toMatch(added);
+          expect(rendered.replace(added, '')).toBe(text);
+          continue;
+        }
         if (host === 'openclaw' && /^ship\/sections\/(documentation|plan-completion|test-coverage|greptile)\.md\.tmpl$/.test(path)) {
           expect(adaptNativeTemplate(text, ctx('ship', host), path)).toContain('sessions_yield');
           continue;

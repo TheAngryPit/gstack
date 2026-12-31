@@ -827,27 +827,24 @@ describe('PLAN_FILE_REVIEW_REPORT resolver', () => {
   });
   }
 
-  test('Eng renderers use real code delimiters without changing confidence rules or report fields', async () => {
-    const {generateConfidenceCalibration} = await import('../scripts/resolvers/confidence');
+  test('Plan renderers retain report fields and use real code delimiters', async () => {
     const {generateReviewDashboard, generatePlanFileReviewReport} = await import('../scripts/resolvers/review-dashboard');
     const {generateCodexPlanReview} = await import('../scripts/resolvers/outside-voice-steps');
     const {HOST_PATHS} = await import('../scripts/resolvers/types');
     for (const host of ALL_HOST_CONFIGS) {
-      const ctx = {skillName: 'plan-eng-review', tmplPath: 'plan-eng-review/SKILL.md.tmpl',
+      const ctx = {skillName: 'plan-ceo-review', tmplPath: 'plan-ceo-review/SKILL.md.tmpl',
         host: host.name, paths: HOST_PATHS[host.name]!};
-      const confidence = generateConfidenceCalibration(ctx);
       const dashboard = generateReviewDashboard(ctx);
       const report = generatePlanFileReviewReport(ctx);
       const outside = generateCodexPlanReview(ctx);
-      // These four resolver fragments contain no intentional escaped-backtick
+      // These three resolver fragments contain no intentional escaped-backtick
       // example; the preamble does, and is deliberately outside this check.
-      for (const output of [confidence, dashboard, report, outside]) expect(output).not.toContain('\\`');
-      expect(confidence).toBe(generateConfidenceCalibration({...ctx, skillName: 'plan-ceo-review'}).replaceAll('\\`', '`'));
-      const ceoDashboard = generateReviewDashboard({...ctx, skillName: 'plan-ceo-review'}).replaceAll('\\`', '`');
+      for (const output of [dashboard, report, outside]) expect(output).not.toContain('\\`');
+      const engDashboard = generateReviewDashboard({...ctx, skillName: 'plan-eng-review'});
       const ceoVoiceSource = 'Below the dashboard, group `autoplan-voices` and `design-outside-voices` by workflow run and phase';
       expect(dashboard.replace(/\s+/g, ' ')).toContain(ceoVoiceSource);
-      expect(ceoDashboard.replace(/\s+/g, ' ')).toContain(ceoVoiceSource);
-      expect(ceoDashboard).toBe(dashboard);
+      expect(engDashboard.replace(/\s+/g, ' ')).toContain(ceoVoiceSource);
+      expect(engDashboard).toBe(dashboard);
       for (const field of ['status', 'unresolved', 'critical_gaps', 'issues_found', 'mode', 'commit']) {
         expect(report).toContain('`' + field + '`');
       }
