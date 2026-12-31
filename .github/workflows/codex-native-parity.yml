@@ -18,6 +18,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Keep the reviewed history available after squash
+        run: |
+          reviewed="$(jq -er '.squash_proof.reviewed | select(test("^[0-9a-f]{40}$"))' codex-parity.json)"
+          if ! git cat-file -e "$reviewed^{commit}" 2>/dev/null; then
+            pr="$(jq -er '.squash_proof.pr | tostring | select(test("^[1-9][0-9]*$"))' codex-parity.json)"
+            git fetch --no-tags https://github.com/TheAngryPit/gstack.git "refs/pull/$pr/head"
+            git cat-file -e "$reviewed^{commit}"
+          fi
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: 1.4.4

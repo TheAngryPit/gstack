@@ -11,12 +11,20 @@ import { generateQuestionTuning } from '../scripts/resolvers/question-tuning';
 import { runGeneration } from '../scripts/gen-skill-docs';
 
 const root = resolve(import.meta.dir, '..');
-const ORIGINAL: string = JSON.parse(readFileSync(resolve(root, 'codex-parity.json'), 'utf8')).upstream_commit;
+const parity = JSON.parse(readFileSync(resolve(root, 'codex-parity.json'), 'utf8'));
+const ORIGINAL: string = parity.upstream_commit;
+const { reviewed: integration, landed } = parity.squash_proof;
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
 function git(...args: string[]): string {
   const result = Bun.spawnSync(['git', ...args], { cwd: root, timeout: 30_000 });
   if (result.exitCode) throw new Error(result.stderr.toString());
   return result.stdout.toString();
+}
+function verifyLanding(reviewed: string, merged: string) {
+  git('merge-base', '--is-ancestor', ORIGINAL, reviewed);
+  git('merge-base', '--is-ancestor', merged, 'HEAD');
+  const tree = (ref: string) => git('rev-parse', ref + '^{tree}').trim();
+  if (tree(reviewed) !== tree(merged)) throw new Error('The reviewed and landed trees differ');
 }
 const paths = git('ls-tree', '-r', '--name-only', ORIGINAL).trim().split('\n')
   .filter(path => /^(?:SKILL\.md\.tmpl|[^/]+\/SKILL\.md\.tmpl|[^/]+\/sections\/[^/]+\.md\.tmpl)$/.test(path));
@@ -45,10 +53,15 @@ describe('original source to native obligations', () => {
     expect(generateSpecReviewLoop(ctx('plan-ceo-review', 'claude'))).toContain('failed mkdir or append stops the review');
   });
 
+  test('rejects a different reviewed tree even with the same upstream ancestor', () => {
+    expect(() => verifyLanding(integration + '^', landed)).toThrow('The reviewed and landed trees differ');
+  });
+
   test('all pinned upstream inputs remain present and unadapted hosts and skills preserve their source', () => {
     expect(ORIGINAL).toMatch(/^[0-9a-f]{40}$/);
-    git('merge-base', '--is-ancestor', ORIGINAL, 'HEAD');
-    expect(git('show', `${ORIGINAL}:VERSION`).trim()).toBe(JSON.parse(read('codex-parity.json')).upstream_version);
+    for (const pin of [integration, landed]) expect(pin).toMatch(/^[0-9a-f]{40}$/);
+    verifyLanding(integration, landed);
+    expect(git('show', `${ORIGINAL}:VERSION`).trim()).toBe(parity.upstream_version);
     expect(paths.length).toBeGreaterThan(0);
     const base = process.env.GITHUB_EVENT_NAME === 'pull_request'
       ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH!, 'utf8')).pull_request.base.sha

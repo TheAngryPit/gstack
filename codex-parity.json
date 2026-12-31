@@ -3,6 +3,11 @@
   "upstream_repository": "https://github.com/garrytan/gstack.git",
   "upstream_commit": "0cd790c05f5d86b836857ddab3f9f20052fcf32e",
   "upstream_version": "1.116.2.0",
+  "squash_proof": {
+    "pr": 20,
+    "reviewed": "0b4385e61b0b87f307cd8b1a5d3ebd7de084182d",
+    "landed": "2ef355848398118d8d309c25c8bd97a1a49608b0"
+  },
   "host": "codex",
   "installation": "manual",
   "tests": [
