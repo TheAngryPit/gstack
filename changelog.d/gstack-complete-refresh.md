@@ -1,0 +1,1 @@
+Windows upgrades now restore incomplete Codex guides, keep the previous generated files in a backup and report any folders they cannot safely repair. The OpenClaw package ships the 65 updated guides as 0.1.4.
