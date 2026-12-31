@@ -106,13 +106,13 @@ describe('original source to native obligations', () => {
       const rendered = (skill: string, file = 'SKILL.md') =>
         readFileSync(resolve(outputRoot, '.agents', 'skills', `gstack-${skill}`, file), 'utf8');
 
-      const planEng = rendered('plan-eng-review', 'sections/review-sections.md');
+      const planEng = rendered('plan-eng-review');
       for (const clause of [
         '**Test value bar.** Propose or write a test only with all four answers',
         'protects=', 'fails_when=', 'why_new=', 'seam=',
-        'Mark new contracts and optional depth choices pending until the decision gate below resolves them.',
-        'STOP for each pending decision.',
-        'Wait for its answer before applying that remedy',
+        'Record decisions the operator actually made',
+        'Otherwise list them and their affected next actions',
+        'an unresolved unrelated choice does not block approved work',
       ]) expect(planEng).toContain(clause);
 
       const ship = rendered('ship');

@@ -3,6 +3,9 @@ import type { TemplateContext } from './types';
 import { adaptAutoplan } from './autoplan';
 import { replaceBlock } from './native-template-utils';
 import { nativeDocReview } from './codex-native-workflows';
+import { generateReviewDashboard } from './review-dashboard';
+import { generateTestValueBar } from './test-value';
+import { generateCodexNativeReview } from './codex-native-review';
 
 export const nativeWorker = `Use the fresh-context worker API advertised by this Codex session. If it is
 collaboration.spawn_agent, use fork_turns: "none" and a bounded task prompt; omit
@@ -19,14 +22,23 @@ switch provider as a workaround. Stop only the exact worker this run owns, and
 confirm it has stopped before another writer touches its paths. If ownership or
 cancellation is uncertain, pause and report it. Native refusals remain binding.`;
 
+function adaptEngReview(text: string, ctx: TemplateContext, source: string): string {
+  if (ctx.skillName !== 'plan-eng-review' || !source.replaceAll('\\', '/').endsWith('/SKILL.md.tmpl')) return text;
+  const anchor = '# Make the plan ready to build';
+  if (text.split(anchor).length !== 2) throw new Error('Native engineering review heading drift');
+  const reviewer = generateCodexNativeReview(ctx, 'engineering plan review');
+  return `${text}\n\n## Native review and test value\n\nUse the native independent reviewer when the applicable workflow requires it and dispatch is authorized. A missing, disabled or failed review is not a clean result. ${reviewer}\n\n${generateTestValueBar(ctx, ['audit'])}\n\nRecord decisions the operator actually made and the evidence supporting the plan. If there are no unresolved decisions, write NO UNRESOLVED DECISIONS. Otherwise list them and their affected next actions. Preserve prior decisions; an unresolved unrelated choice does not block approved work.\n\n${generateReviewDashboard(ctx)}\n`;
+}
+
 /** Adapt dispatch at the source-template seam; all other hosts keep original bytes. */
 export function adaptNativeTemplate(text: string, ctx: TemplateContext, source: string): string {
   if (ctx.host === 'openclaw') {
     if (ctx.skillName === 'ship') return adaptShipWorkers(text, ctx, source.replaceAll('\\', '/'));
     if (ctx.skillName === 'autoplan') text = adaptAutoplan(text, ctx, source.replaceAll('\\', '/')).replaceAll(/\bCodex\b/g, 'OpenClaw');
-    return openClawTemplate(text, ctx, source);
+    return adaptEngReview(openClawTemplate(text, ctx, source), ctx, source);
   }
   if (ctx.host !== 'codex') return text;
+  text = adaptEngReview(text, ctx, source);
   // `path.relative()` uses backslashes on Windows. Normalize the source key
   // before matching host-specific template paths so the same Codex adapters
   // run on every platform.
