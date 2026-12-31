@@ -2274,6 +2274,45 @@ _owned_for_windows_refresh() {
   grep -q '<!-- AUTO-GENERATED from' "$dst/SKILL.md" 2>/dev/null
 }
 
+_repair_partial_codex_entry() {
+  local dst="$1" src="$2" name="$3" file rel seen=0 complete=0 backup_label backup
+  [ -d "$dst" ] && [ ! -L "$dst" ] && [ ! -s "$dst/SKILL.md" ] && [ ! -L "$dst/SKILL.md" ] || return 1
+  while IFS= read -r -d '' file; do
+    if [ -z "$file" ]; then complete=1; break; fi
+    [ ! -L "$file" ] || return 1
+    rel="${file#"$dst"/}"
+    case "$rel" in
+      SKILL.md) [ -f "$file" ] && [ ! -s "$file" ] || return 1; continue ;;
+      agents|sections) [ -d "$file" ] || return 1; continue ;;
+      agents/openai.yaml)
+        [ -f "$file" ] || return 1
+        if ! cmp -s "$file" "$src/$rel"; then
+          grep -Fxq "  display_name: \"$name\"" "$file" || return 1
+          grep -Fq "  default_prompt: \"Use $name for this task.\"" "$file" ||
+            grep -Fq "  default_prompt: \"Use \$${name#gstack-} " "$file" || return 1
+        fi ;;
+      sections/*.md)
+        [ -f "$file" ] && grep -q '^<!-- AUTO-GENERATED from ' "$file" || return 1 ;;
+      *) return 1 ;;
+    esac
+    seen=1
+  done < <(find "$dst" -mindepth 1 -print0 && printf '\0')
+  [ "$seen" -eq 1 ] && [ "$complete" -eq 1 ] || return 1
+  backup_label="codex-partial/${dst%/*}"
+  backup_label="${backup_label//\//_}"
+  _backup_skill_md "$dst" "$backup_label" "$name" || return 1
+  backup="$_SKILL_BACKUP_ROOT/$backup_label/$name"
+  if ! _link_or_copy "$src" "$dst" || ! cmp -s "$src/SKILL.md" "$dst/SKILL.md"; then
+    if [ -e "$dst" ] || [ -L "$dst" ]; then
+      mv "$dst" "$backup.failed" || { echo "  recovery needed: previous entry remains in $backup" >&2; return 1; }
+    fi
+    mv "$backup" "$dst" || echo "  recovery needed: previous entry remains in $backup" >&2
+    return 1
+  fi
+  echo "  Restored $name; previous partial directory saved in $backup" >&2
+  return 0
+}
+
 # ─── Helper: prune renders of skills whose source is gone ────────────────────
 # gen-skill-docs prunes its own render tree (.agents/.factory/.opencode/.cursor
 # skills) at the end of every run; this helper covers what the generator cannot
@@ -2435,7 +2474,7 @@ _render_install() {
       || { rc=1; out="render incomplete: $got of $want skills, or a start line that does not name $named"; }
     [ "$rc" -ne 0 ] || "$SOURCE_GSTACK_DIR/bin/gstack-patch-names" "$tmp" "$SKILL_PREFIX" >/dev/null || rc=$?
   else
-    out="$(cd "$SOURCE_GSTACK_DIR" && bun_cmd run gen:skill-docs --host codex --model "$CODEX_GENERATION_MODEL" ${_CODEX_IMPLICIT_MODEL_ARG:+"$_CODEX_IMPLICIT_MODEL_ARG"} --install-root "$named" --out-dir "$tmp" --link-root "$render" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} 2>&1)" || rc=$?
+    out="$(cd "$SOURCE_GSTACK_DIR" && MSYS2_ARG_CONV_EXCL='--install-root=' bun_cmd run gen:skill-docs --host codex --model "$CODEX_GENERATION_MODEL" ${_CODEX_IMPLICIT_MODEL_ARG:+"$_CODEX_IMPLICIT_MODEL_ARG"} --install-root="$named" --out-dir "$tmp" --link-root "$render" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} 2>&1)" || rc=$?
     want="$(find "$SOURCE_GSTACK_DIR/.agents/skills" -mindepth 2 -maxdepth 2 -name SKILL.md 2>/dev/null | wc -l)"
     got="$(find "$tmp/.agents/skills" -mindepth 2 -maxdepth 2 -name SKILL.md 2>/dev/null | wc -l)"
     [ "$rc" -ne 0 ] || { [ "$got" -gt 0 ] && { [ "$want" -eq 0 ] || [ "$want" -eq "$got" ]; } && grep -qF "\"$named/bin/gstack-skill-start\"" "$tmp/.agents/skills/gstack-review/SKILL.md" 2>/dev/null && grep -qF "GSTACK_ROOT=\"$named\"" "$tmp/.agents/skills/gstack-review/SKILL.md" "$tmp/.agents/skills/gstack-review/sections/preamble.md" 2>/dev/null; } \
@@ -4625,7 +4664,7 @@ link_codex_skill_dirs() {
   local gstack_dir="$1"
   local skills_dir="$2"
   local agents_dir="$gstack_dir/.agents/skills"
-  local linked=()
+  local linked=() failed=0
 
   if [ ! -d "$agents_dir" ]; then
     echo "  Generating .agents/ skill docs..."
@@ -4656,8 +4695,23 @@ link_codex_skill_dirs() {
       # #2142: a real dir may only be replaced when it is provably ours
       # (_owned_for_windows_refresh), never a user's own colliding dir.
       if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$target" ] || [ ! -e "$target" ]; then
+        if [ "$IS_WINDOWS" -eq 1 ] && [ -d "$target" ] && [ ! -L "$target" ] \
+          && [ ! -s "$target/SKILL.md" ] && [ ! -L "$target/SKILL.md" ]; then
+          if _repair_partial_codex_entry "$target" "$skill_dir" "$skill_name"; then
+            linked+=("$skill_name")
+            continue
+          fi
+          echo "  could not repair incomplete Codex skill; inspect the destination and backup: $target" >&2
+          failed=1
+          continue
+        fi
         if _owned_for_windows_refresh "$target"; then
-          _link_or_copy "$skill_dir" "$target"
+          _link_or_copy "$skill_dir" "$target" || { failed=1; continue; }
+          if [ "$IS_WINDOWS" -eq 1 ] && ! cmp -s "$skill_dir/SKILL.md" "$target/SKILL.md"; then
+            echo "  Codex skill refresh is incomplete: $target" >&2
+            failed=1
+            continue
+          fi
           linked+=("$skill_name")
         else
           echo "  left in place (existing dir not gstack-managed — no generated banner): $target" >&2
@@ -4668,6 +4722,7 @@ link_codex_skill_dirs() {
   if [ ${#linked[@]} -gt 0 ]; then
     echo "  linked skills: ${linked[*]}"
   fi
+  return "$failed"
 }
 
 # ─── Helper: create .agents/skills/gstack/ sidecar symlinks ──────────
@@ -5694,7 +5749,7 @@ if [ "$INSTALL_CODEX" -eq 1 ]; then
   fi
   # Install generated Codex-format skills (not Claude source dirs)
   _prune_stale_generated "$SOURCE_GSTACK_DIR" "${_CODEX_RENDER_ROOT:-$SOURCE_GSTACK_DIR}/.agents/skills" "$CODEX_SKILLS"
-  link_codex_skill_dirs "${_CODEX_RENDER_ROOT:-$SOURCE_GSTACK_DIR}" "$CODEX_SKILLS"
+  link_codex_skill_dirs "${_CODEX_RENDER_ROOT:-$SOURCE_GSTACK_DIR}" "$CODEX_SKILLS" || exit 1
   _SETUP_ARM=""
 
   log "gstack ready (codex)."
