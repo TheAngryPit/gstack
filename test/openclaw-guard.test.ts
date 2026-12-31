@@ -58,6 +58,9 @@ test('OpenClaw renders native reviews, scoped memory and honest guard instructio
     expect(text).toContain('sessions_spawn');
     expect(text).not.toMatch(/codex exec|claude -p|collaboration\.spawn_agent/);
   }
+  const release = read('document-release');
+  expect(release.indexOf('Verify every changed documentation claim')).toBeGreaterThan(release.indexOf('## 3. Correct them'));
+  expect(release.indexOf('Verify every changed documentation claim')).toBeLessThan(release.indexOf('## 4. Finish'));
   expect(read('setup-gbrain')).toContain('existing OpenClaw MCP binding');
   expect(read('office-hours')).toContain('GBrain MCP connection');
   expect(read('review','sections/preamble.md')).toContain('Ask one decision at a time');

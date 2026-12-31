@@ -59,6 +59,11 @@ export function adaptNativeTemplate(text: string, ctx: TemplateContext, source: 
   }
   if (ctx.host === 'openclaw') {
     if (ctx.skillName === 'autoplan') text = adaptAutoplan(text, ctx, source.replaceAll('\\', '/')).replaceAll(/\bCodex\b/g, 'OpenClaw');
+    if (ctx.skillName === 'document-release' && source.endsWith('/SKILL.md.tmpl')) {
+      const finish = '## 4. Finish';
+      if (text.split(finish).length !== 2) throw new Error('OpenClaw document-release finish heading drift');
+      text = text.replace(finish, '{{CODEX_DOC_REVIEW}}\n\n' + finish);
+    }
     return adaptEngReview(openClawTemplate(text, ctx, source), ctx, source);
   }
   if (ctx.host !== 'codex') return text;
