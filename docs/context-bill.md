@@ -12,9 +12,9 @@ Generated deterministically by `bun --no-env-file --config=/dev/null --tsconfig-
 
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **Core (`core`)** | 10 | 7.0 KB (~1,790 tok) | 78.2 KB (~19,172 tok) | ~1,802 tok | ~3,119 tok (`/review`) | 386.6 KB (~100,154 tok) | ~36,095 tok (`/plan-ceo-review`) |
+| **Core (`core`)** | 10 | 7.0 KB (~1,790 tok) | 78.2 KB (~19,172 tok) | ~1,802 tok | ~3,119 tok (`/review`) | 386.8 KB (~100,213 tok) | ~36,095 tok (`/plan-ceo-review`) |
 | **Opt-in (`opt-in`)** | 54 | 25.4 KB (~6,511 tok) | 955.3 KB (~233,202 tok) | ~3,155 tok | ~13,079 tok (`/devex-review`) | 1.3 MB (~337,757 tok) | ~29,886 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 64 | 32.3 KB (~8,301 tok) | 1.0 MB (~252,374 tok) | ~2,734 tok | ~13,079 tok (`/devex-review`) | 1.7 MB (~437,911 tok) | ~36,095 tok (`/plan-ceo-review`) |
+| **Total shipped top-level catalog** | 64 | 32.3 KB (~8,301 tok) | 1.0 MB (~252,374 tok) | ~2,734 tok | ~13,079 tok (`/devex-review`) | 1.7 MB (~437,970 tok) | ~36,095 tok (`/plan-ceo-review`) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 53 opt-in skills omitted), cutting passive session-start frontmatter by ~6,452 tok (78%) vs all 64 shipped top-level skills (pack membership alone: 10 core vs 64 total is ~6,511 tok, 78%).
 
@@ -94,7 +94,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/office-hours` | core | 1.2 KB (~320 tok) | 11.2 KB (~2,749 tok); +1.3 KB preamble | 126.3 KB (~32,978 tok); +11 sections | ~27,490 tok | ~68,725 tok | pending counted run |
 | `/plan-ceo-review` | core | 1.3 KB (~341 tok) | 11.1 KB (~2,719 tok); +1.3 KB preamble | 138.2 KB (~36,095 tok); +2 sections | ~27,190 tok | ~67,975 tok | +0.0pp [-7.3, +7.2] (34.3% vs 34.3%); GPT-6.1 Sol +0.0pp [-6.0, +6.0] ([gstack-evals#273](https://github.com/garrytan/gstack-evals/pull/273); [note 2](#measured-eval-notes)) |
 | `/diagram` | opt-in | 484 B (~121 tok) | 10.9 KB (~2,645 tok) | 10.9 KB (~2,645 tok) | ~26,450 tok | ~66,125 tok | pending counted run |
-| `/autoplan` | core | 455 B (~114 tok) | 10.7 KB (~2,627 tok); +1.3 KB preamble | 46.4 KB (~12,001 tok); +1 ref | ~26,270 tok | ~65,675 tok | pending counted run ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364); [note 3](#measured-eval-notes)) |
+| `/autoplan` | core | 455 B (~114 tok) | 10.7 KB (~2,627 tok); +1.3 KB preamble | 46.6 KB (~12,060 tok); +1 section, +1 ref | ~26,270 tok | ~65,675 tok | pending counted run ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364); [note 3](#measured-eval-notes)) |
 | `/benchmark-models` | opt-in | 427 B (~107 tok) | 10.6 KB (~2,584 tok) | 10.6 KB (~2,584 tok) | ~25,840 tok | ~64,600 tok | pending counted run |
 | `/design-taste` | opt-in | 452 B (~113 tok) | 9.8 KB (~2,376 tok) | 9.8 KB (~2,376 tok) | ~23,760 tok | ~59,400 tok | pending counted run |
 | `/gstack-upgrade` | opt-in | 234 B (~59 tok) | 9.5 KB (~2,311 tok) | 9.5 KB (~2,311 tok) | ~23,110 tok | ~57,775 tok | pending counted run |

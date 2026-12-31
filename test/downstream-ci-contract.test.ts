@@ -12,8 +12,8 @@ function errors(source: string): string[] {
     const job = config.jobs?.[name];
     if (!job) { found.push(`${name}:missing`); continue; }
     const steps = job.steps ?? [];
-    const reject = steps.find((step: any) => step.name === 'Reject outside fork execution');
-    if (!reject || !String(reject.if).includes('github.event.pull_request.head.repo.full_name != github.repository') || reject.run !== 'exit 1' || reject['continue-on-error'] === true || job['continue-on-error'] === true) found.push(`${name}:fork`);
+    const reject = steps[0];
+    if (reject?.if !== "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository" || reject.run !== 'exit 1' || reject['continue-on-error'] === true || job['continue-on-error'] === true) found.push(`${name}:fork`);
     const checkout = steps.find((step: any) => String(step.uses ?? '').startsWith('actions/checkout@'));
     if (!/^actions\/checkout@[0-9a-f]{40}$/.test(checkout?.uses ?? '') || checkout?.with?.['persist-credentials'] !== false || checkout?.with?.ref !== '${{ github.event.pull_request.head.sha || github.sha }}') found.push(`${name}:checkout`);
   }
@@ -32,6 +32,7 @@ describe('downstream CI contract', () => {
   });
   test('detects lost revision pin, fork rejection and failure propagation', () => {
     for (const [before, after, expected] of [
+      ['- name: Reject outside fork execution', '- run: echo premature\n      - name: Reject outside fork execution', 'free-suite:fork'],
       ['persist-credentials: false', 'persist-credentials: true', 'free-suite:checkout'],
       ["github.event.pull_request.head.repo.full_name != github.repository", 'false', 'free-suite:fork'],
       ['run: exit 1', 'run: exit 1\n        continue-on-error: true', 'free-suite:fork'],

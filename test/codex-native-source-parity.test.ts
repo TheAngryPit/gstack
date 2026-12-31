@@ -50,7 +50,10 @@ describe('original source to native obligations', () => {
     git('merge-base', '--is-ancestor', ORIGINAL, 'HEAD');
     expect(git('show', `${ORIGINAL}:VERSION`).trim()).toBe(JSON.parse(read('codex-parity.json')).upstream_version);
     expect(paths.length).toBeGreaterThan(0);
-    const forkBase = git('merge-base', 'HEAD', 'origin/main').trim();
+    const base = process.env.GITHUB_EVENT_NAME === 'pull_request'
+      ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH!, 'utf8')).pull_request.base.sha
+      : 'HEAD';
+    const forkBase = git('merge-base', 'HEAD', base).trim();
     expect(read('VERSION').trim()).toBe(git('show', `${forkBase}:VERSION`).trim());
     expect(read('docs/upstream-1.116.2.md')).toContain(ORIGINAL);
     for (const path of paths) {
