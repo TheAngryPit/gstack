@@ -20,6 +20,29 @@ const ordered = (text: string, anchors: Array<string | RegExp>) => {
 };
 const expectAll = (text: string, rules: RegExp[]) => { for (const rule of rules) expect(text).toMatch(rule); };
 
+describe('native engineering review finish order', () => {
+  test('Codex and OpenClaw finish the summary, log and dashboard before stopping', async () => {
+    const outputRoot = mkdtempSync(join(tmpdir(), 'gstack-eng-order-'));
+    try {
+      const result = await runGeneration({ host: 'all', outputRoot, contentLinkRoot: null, log: () => {} });
+      expect(result.exitCode).toBe(0);
+      for (const hostPath of ['.agents/skills', '.openclaw/skills']) {
+        const text = readFileSync(join(outputRoot, hostPath, 'gstack-plan-eng-review', 'SKILL.md'), 'utf8');
+        const summary = text.indexOf('Tell the user what the review changed');
+        const log = text.indexOf('gstack-review-log', summary);
+        const dashboard = text.indexOf('## Review Readiness Dashboard', log);
+        const stop = text.indexOf('After the summary, review log and dashboard above', dashboard);
+        expect(0 < summary && summary < log && log < dashboard && dashboard < stop).toBe(true);
+        expect(text).not.toContain('otherwise stop here');
+        expect(text).toContain('Otherwise stop without implementing');
+        expect(text).toContain('gstack-brain-cache get product');
+        expect(text).toContain('gstack-brain-cache get recent-decisions');
+        if (hostPath.startsWith('.openclaw/')) expect(text).toContain('If a GBrain MCP connection is explicitly bound');
+      }
+    } finally { rmSync(outputRoot, { recursive: true, force: true }); }
+  });
+});
+
 describe('CI workflow clarity regressions', () => {
   test('CEO defines narrow depth and sends settled initial choices directly to mode selection', () => {
     const source = compactProse(readFileSync('plan-ceo-review/sections/review-sections.md.tmpl', 'utf8'));

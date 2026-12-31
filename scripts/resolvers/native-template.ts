@@ -29,10 +29,16 @@ function adaptEngReview(text: string, ctx: TemplateContext, source: string): str
   const finish = '## Finish';
   const unanswered = 'If nobody can answer, take your recommendation and write it into the plan.';
   if (text.split(finish).length !== 2 || !text.includes(unanswered)) throw new Error('Engineering decision gate drift');
-  const [plan, closing] = text.replace(unanswered, 'Keep unanswered choices pending. A recommendation is not approval.').split(finish);
+  const [rawPlan, closingWithStop] = text.replace(unanswered, 'Keep unanswered choices pending. A recommendation is not approval.').split(finish);
+  const reviewSections = '## Review Sections';
+  if (rawPlan.split(reviewSections).length !== 2) throw new Error('Engineering context anchor drift');
+  const plan = rawPlan.replace(reviewSections, '{{BRAIN_PREFLIGHT}}\n\n{{GBRAIN_CONTEXT_LOAD}}\n\n' + reviewSections);
+  const earlyStop = 'In plan mode, leave plan mode as usual; otherwise stop here.';
+  if (closingWithStop.split(earlyStop).length !== 2) throw new Error('Engineering finish gate drift');
+  const closing = closingWithStop.replace(earlyStop, '');
   const gate = ctx.host === 'codex' ? nativeDisabledReviewGate(ctx, 'codex-plan-review', 'plan-review') : '';
   const reviewer = generateCodexNativeReview(ctx, 'engineering plan review');
-  return `${plan.trimEnd()}\n\n## Native review and test value\n\nUse the native independent reviewer when the applicable workflow requires it and dispatch is authorized. A missing, disabled or failed review is not a clean result.\n\n${gate}\n\n${reviewer}\n\n${generateTestValueBar(ctx, ['audit'])}\n\nRecord decisions the operator actually made and the evidence supporting the plan. Reviewer agreement is evidence, never approval. Give each independent change its own decision, keeping the implementation, tests and docs for one behavior together. Keep other choices fixed. Recheck capacity and dependencies after changes and surface conflicts without silently cutting scope. If there are no unresolved decisions, write NO UNRESOLVED DECISIONS. Otherwise list them and their affected next actions. Preserve prior decisions; an unresolved unrelated choice does not block approved work.\n\n${finish}${closing.trimEnd()}\n\n${generateReviewDashboard(ctx)}`;
+  return `${plan.trimEnd()}\n\n## Native review and test value\n\nUse the native independent reviewer when the applicable workflow requires it and dispatch is authorized. A missing, disabled or failed review is not a clean result.\n\n${gate}\n\n${reviewer}\n\n${generateTestValueBar(ctx, ['audit'])}\n\nRecord decisions the operator actually made and the evidence supporting the plan. Reviewer agreement is evidence, never approval. Give each independent change its own decision, keeping the implementation, tests and docs for one behavior together. Keep other choices fixed. Recheck capacity and dependencies after changes and surface conflicts without silently cutting scope. If there are no unresolved decisions, write NO UNRESOLVED DECISIONS. Otherwise list them and their affected next actions. Preserve prior decisions; an unresolved unrelated choice does not block approved work.\n\n${finish}${closing.trimEnd()}\n\n${generateReviewDashboard(ctx)}\n\nAfter the summary, review log and dashboard above, finish this review. In plan mode follow the host plan-mode contract. Otherwise stop without implementing.`;
 }
 
 /** Adapt dispatch at the source-template seam; all other hosts keep original bytes. */
