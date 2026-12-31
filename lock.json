@@ -1,5 +1,10 @@
 {
-  "released": true,
-  "by": "thehivestudio.tail6f0ebf.ts.net:77939",
-  "at": "2026-12-31T14:00:12.449Z"
+  "pr": "22",
+  "holder": "thehivestudio.tail6f0ebf.ts.net:24639",
+  "started_at": "2026-12-31T14:48:04.856Z",
+  "phase": "merging",
+  "journal": "land-pin:dd68ca935fb599f779a75d927798738e85e0e7d2",
+  "phase_at": "2026-12-31T14:48:04.856Z",
+  "run": "fff648ba-4d49-4832-a399-2e4f180f9769",
+  "expires_at": "2026-12-31T14:53:04.856Z"
 }
