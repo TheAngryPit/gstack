@@ -119,7 +119,7 @@ A "yes" lets you continue. Anything else: refuse with the message above.
 
 From the prototype intent, extract:
 
-- A short skill name: lowercase letters/digits/dashes, ≤32 chars,
+- A short skill name: lowercase letters/digits/dashes, ≤64 chars,
   starts with a letter, no consecutive dashes. E.g.,
   `lobsters-frontpage`, `gh-issue-list`, `pypi-package-stats`.
 - 3–5 trigger phrases the agent should match against in future `/scrape`
@@ -289,8 +289,10 @@ fully self-contained and cannot drift from the SDK version it was tested with.
 
 ## Step 7 — Stage the skill (D3 atomic write)
 
-Use the helper at `browse/src/browser-skill-write.ts`. Construct an inline
-TypeScript snippet (or shell out to a small Bun one-liner) that calls:
+Use the helper at `browse/src/browser-skill-write.ts`. Write a small
+TypeScript file in a fresh `mktemp -d` folder and start this one and the later
+snippets from the project with
+`bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null <file>`:
 
 ```ts
 import { stageSkill } from '<gstack-install>/browse/src/browser-skill-write';
@@ -408,6 +410,10 @@ const dest = commitSkill({
 });
 console.log(`Committed: ${dest}`);
 ```
+
+At project tier this also records the user's yes for these exact files on this
+machine. After an edit, and for everyone else who opens the project, the skill
+has to be allowed once with `$B skill allow <name>`.
 
 If `commitSkill` throws "already exists" (tier-shadowing collision the
 user dismissed in step 2), report and ask whether to:

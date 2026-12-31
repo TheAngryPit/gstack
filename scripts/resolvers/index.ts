@@ -22,15 +22,13 @@ import { outsideVoiceFor, outsideVoiceGuard, outsideVoiceInvocation, outsideVoic
 // Domain modules
 import { generateSkillPreamble } from './preamble-hoist';
 import { generateDesignHardRules, generateDesignOutsideVoices, generateDesignSketch, generateDesignSetup, generateDesignMockup, generateDesignShotgunGeneration, generateDesignShotgunLoop, generateTasteProfile, generateUXPrinciples, generateOverusedFonts, generateDesignSlopBullets, generateDesignMdCheck } from './design';
-import { generateTestCoverageAuditPlan } from './testing';
 import { generateReviewDashboard, generatePlanFileReviewReport } from './review-dashboard';
 import { generatePlanReviewApprovalCheck, generateExitPlanModeGate } from './plan-gates';
 import { generateAntiShortcutClause, generateSpecReviewLoop, generateBenefitsFrom } from './spec-review';
-import { generateCodexSecondOpinion, generateAdversarialStep, generateCodexPlanReview, generateCodexDocReview } from './outside-voice-steps';
+import { generateCodexSecondOpinion, generateAdversarialStep, generateCodexPlanReview } from './outside-voice-steps';
 import { generateImplementationModelHandoff } from './plan-review';
 import { generateSlugEval, generateSlugSetup, generateBaseBranchDetect, generateBaseBranchDetectCompact, generateDeployBootstrap, generateCoAuthorTrailer, generateCodexWebSearchFlag, generateCodexModelConfigFlag, generateCodexReviewModelConfigFlag, generateClaudeModelFlag, generateSetupCommand } from './utility';
 import { generateLearningsSearch, generateLearningsLog } from './learnings';
-import { generateConfidenceCalibration } from './confidence';
 import { generateInvokeSkill, generateCeoModeHandoffHook } from './composition';
 import { generateReviewArmy } from './review-army';
 import { generateDxFramework, generateDxErrorCompact, generateDxErrorItems } from './dx';
@@ -56,7 +54,6 @@ import { generateAutoplanDisclosures, generateAutoplanDriverCodes, generateAutop
 import { generateVoiceTriggerRouting } from './voice-triggers';
 import { generateTranscriptDiscovery, generateTranscriptSources } from './transcripts';
 import { generateContractDoneMeans } from './contract-done-means';
-import { generateRecoverableSpeed } from './reversibility';
 import { generateShortReview } from './short-review';
 import { generateFlowAudit } from './flow-audit';
 import { USER_TEXT_RULE } from '../../lib/user-text-rule';
@@ -131,7 +128,6 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   EXIT_PLAN_MODE_GATE: generateExitPlanModeGate,
   PLAN_REVIEW_APPROVAL_CHECK: generatePlanReviewApprovalCheck,
   ANTI_SHORTCUT_CLAUSE: generateAntiShortcutClause,
-  TEST_COVERAGE_AUDIT_PLAN: generateTestCoverageAuditPlan,
   TEST_VALUE_BAR: generateTestValueBar,
   IMPLEMENTER_DISPATCH_RULES: generateImplementerDispatchRules,
   SPEC_REVIEW_LOOP: generateSpecReviewLoop,
@@ -146,13 +142,11 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   DEPLOY_BOOTSTRAP: generateDeployBootstrap,
   CODEX_PLAN_REVIEW: generateCodexPlanReview,
   IMPLEMENTATION_MODEL_HANDOFF: generateImplementationModelHandoff,
-  CODEX_DOC_REVIEW: generateCodexDocReview,
   PLAN_REALITY_ROWS: generatePlanRealityRows,
   CO_AUTHOR_TRAILER: generateCoAuthorTrailer,
   SETUP_COMMAND: generateSetupCommand,
   LEARNINGS_SEARCH: generateLearningsSearch,
   LEARNINGS_LOG: generateLearningsLog,
-  CONFIDENCE_CALIBRATION: generateConfidenceCalibration,
   INVOKE_SKILL: generateInvokeSkill,
   REVIEW_ARMY: generateReviewArmy,
   SHORT_REVIEW: generateShortReview,
@@ -191,6 +185,5 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   TRANSCRIPT_SOURCES: generateTranscriptSources,
   TRANSCRIPT_DISCOVERY: generateTranscriptDiscovery,
   CONTRACT_DONE_MEANS: generateContractDoneMeans,
-  RECOVERABLE_SPEED: generateRecoverableSpeed,
   FLOW_AUDIT: generateFlowAudit,
 };

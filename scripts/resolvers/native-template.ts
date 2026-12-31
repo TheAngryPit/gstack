@@ -2,6 +2,7 @@ import { openClawTemplate, openClawWorker } from './openclaw-native';
 import type { TemplateContext } from './types';
 import { adaptAutoplan } from './autoplan';
 import { replaceBlock } from './native-template-utils';
+import { nativeDocReview } from './codex-native-workflows';
 
 export const nativeWorker = `Use the fresh-context worker API advertised by this Codex session. If it is
 collaboration.spawn_agent, use fork_turns: "none" and a bounded task prompt; omit
@@ -342,18 +343,10 @@ inputs afterwards, or report retained_private with actual location and reason.
 `);
   }
   if (ctx.skillName === 'document-release' && source.endsWith('/SKILL.md.tmpl')) {
-    text = replaceBlock(text, '**When dispatched as a subagent (spawned session):**', '**Only stop for:**', `**When dispatched as a native worker (spawned session):** Preserve the direct
-skill-start SESSION_KIND echo and same-command GSTACK_SESSION_KIND=spawned marker
-for attribution. A prompt or unrelated output cannot establish that marker. If
-marking fails, return the dispatch contract's failure shape immediately.
-Spawned state never authorises decisions. Execute the FULL workflow within the
-parent's scope guard, preserving CHANGELOG, VERSION, exclusions and named staging.
-At required operator decisions, return error=operator_decision_required, exact
-pending decisions and prepared local work to the parent; do not auto-choose or
-publish. The parent obtains the answer and resumes the same owned worker. Keep
-decision data out of public documentation text. The native decision rules and
-scope guard control every downstream spawned reference, including Step 8 and
-documentation review. A missing answer is pending, never approval.`);
+    const anchor = '# Make the docs true again';
+    if (text.split(anchor).length !== 2) throw new Error('Native document-release heading drift');
+    text = text.replace(anchor, `${anchor}\n\nWhen delegated as a native worker, work within the parent scope and report pending operator decisions to the parent. Preserve released changelog entries and VERSION. Do not publish unless authorized.`);
+    text += `\n\n${nativeDocReview(ctx).replaceAll('Step 9', 'the final summary').replace('document-release preflight', 'the requested or default branch range')}\n`;
   }
   if (ctx.skillName === 'sync-gbrain' && source.endsWith('/SKILL.md.tmpl')) {
     text = text.replace(/- \*\*`engine-locked`\*\*:[\s\S]*?(?=\n- \*\*)/, '- **`engine-locked`**: the database is owned by another process. Identify the exact\n  existing owner and supported lifecycle path; do not stop or kill a process from\n  this status alone. Continue through the established CLI/stdio connection when\n  supported. If repair requires a restart, pause for the exact ownership and\n  authority decision; preserve current source, provider, and live database.\n');

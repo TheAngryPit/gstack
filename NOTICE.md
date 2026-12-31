@@ -20,15 +20,6 @@ Unmodified copy:
 
 - `test/fixtures/impeccable-antipatterns.json`: `crates/live/assets/antipatterns.json` at commit 87d8f6d6 (engine-v0.1.3), wrapped in a `_source` provenance object.
 
-Not distributed: `bin/gstack-design-detect.ts` invokes an impeccable engine the
-user installed. gstack does not ship or mirror that engine and never runs impeccable's
-installer or launcher. The one download gstack can make is the engine binary
-itself, only after the user accepts a design skill's one-time offer: fetched from
-impeccable's own GitHub release into `~/.impeccable/bin/<version>/`, verified
-against the checksum pinned in `lib/design-detect-contract.ts`, and recorded in
-the egress ledger first. gstack does not audit the engine's network behavior; the
-wrapper refuses URL targets so gstack never asks it to touch the network.
-
 ## ai-design-skills and redesign-skill — Copyright (c) 2026 Elaya — MIT License
 
 https://github.com/elayadesign/ai-design-skills (`skills/landing-page-design`,
@@ -138,8 +129,7 @@ Also ideas, not text, from `pstack/skills/blast-radius`, `recall`, `benchmark-ch
 `architect` (`references/design-red-flags.md`) and `principle-attack-the-premise`
 (Garry, 2026-10-26: "Do it, send"): the transcript-mining fallback and its status-tagged brief in
 `context-restore/sections/transcripts.md.tmpl`; the seven questions in
-`benchmark/sections/vet-the-number.md.tmpl`; the second-shape comparison and the eight
-design red flags in Section 1 of `plan-eng-review/sections/review-sections.md.tmpl`; and the generated
+`benchmark/sections/vet-the-number.md.tmpl`; and the generated
 `SKILL.md` / `sections/*.md` files. Each section names its source in a first-line comment.
 Written in gstack's words; no sentence is copied, so no license text is carried.
 

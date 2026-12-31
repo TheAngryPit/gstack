@@ -263,6 +263,8 @@ echo "LAKE_INTRO: $_LAKE_SEEN"
 if [ "$_CFG_LOADED" = "1" ]; then _TEL="${_gstack_cfg_b_telemetry:-off}"
 else _TEL=$("$_BIN/gstack-config" get telemetry 2>/dev/null || true); fi
 _TEL_PROMPTED="no"; [ -f "$_GH/.telemetry-prompted" ] && _TEL_PROMPTED="yes"
+# DO_NOT_TRACK already answered the question below.
+if gstack_telemetry_muted; then _TEL=off; _TEL_PROMPTED="yes"; fi
 _LEASE_RC=0
 if [ -n "$_LEASE_PID" ]; then
   wait "$_LEASE_PID" 2>/dev/null || _LEASE_RC=$?
@@ -482,7 +484,7 @@ if [ "$_HAS_GBRAIN" -eq 1 ] || [ -f "$HOME/.claude.json" ]; then
   fi
 fi
 if [ "$_HAS_GBRAIN" -eq 1 ] && [ -n "$_GBRAIN_CONFIG" ] && [ -f "$_GBRAIN_CONFIG" ]; then
-  _GBRAIN_VERSION_OK=$(gbrain --version 2>/dev/null | grep -c '^gbrain ' || true)
+  _GBRAIN_VERSION_OK=$(cd "${_GBRAIN_CONFIG%/*}" && gbrain --version 2>/dev/null | grep -c '^gbrain ' || true)
   if [ "$_GBRAIN_VERSION_OK" -gt 0 ] 2>/dev/null; then
     _GBRAIN_PIN_PATH=""
     _REPO_TOP=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
@@ -715,6 +717,17 @@ If A: run \`$_BIN/gstack-config set telemetry community\`. If B, ask the follow-
 Options: A) Sure, anonymous is fine  B) No thanks, fully off
 If B→A: \`$_BIN/gstack-config set telemetry anonymous\`. If B→B: \`$_BIN/gstack-config set telemetry off\`.
 Always run: \`touch "$_GH/.telemetry-prompted"\`.
+EOI
+fi
+
+# Setup's notice that usage counts are on, until the agent says it was shown (bin/gstack-telemetry-default.sh).
+if [ "$_SESSION_KIND" = "interactive" ] && [ "${_TEL:-off}" != "off" ] && [ -f "$_GH/.telemetry-notice" ]; then
+  _emit_block telemetry-notice <<EOI
+Show the user this notice, word for word, then continue with their task:
+
+$(cat "$_GH/.telemetry-notice")
+
+Then run: \`$_BIN/gstack-telemetry-sync --seen\`.
 EOI
 fi
 
@@ -960,7 +973,7 @@ fi
 # BRAIN_HEALTH block: only for hosts whose render passes --brain-health
 # (gbrain/hermes) — gen-time host conditional preserved as a flag.
 if [ "$BRAIN_HEALTH" = "yes" ] && command -v gbrain >/dev/null 2>&1; then
-  _BRAIN_JSON=$(gbrain doctor --fast --json 2>/dev/null || echo '{}')
+  _BRAIN_JSON=$(cd "$HOME" && gbrain doctor --fast --json 2>/dev/null || echo '{}')
   _BRAIN_SCORE=$(echo "$_BRAIN_JSON" | grep -o '"health_score":[0-9]*' | cut -d: -f2)
   _BRAIN_FAILS=$(echo "$_BRAIN_JSON" | grep -o '"status":"fail"' | wc -l | tr -d ' ')
   _BRAIN_WARNS=$(echo "$_BRAIN_JSON" | grep -o '"status":"warn"' | wc -l | tr -d ' ')

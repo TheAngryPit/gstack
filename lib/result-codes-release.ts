@@ -382,7 +382,7 @@ export const RELEASE_RESULT_CODES = {
   QUEUE_LAND_LOCKED: {
     anchor: 'queue-land-locked', doc: 'crew/docs/troubleshooting.md',
     summary: 'another gstack-ship-queue land or train land slot holds the repository land lock (refs/notes/gstack-land), so this one would race it onto main',
-    fix: 'wait for the holder named in the line to finish; if it crashed, rerun with --break-lock (refused while it is mid-push or mid-merge, between train slots less than 10 minutes, and for a live train run without --break-train-lock)',
+    fix: 'wait for the holder named in the line to finish, then rerun; a land --pin that died frees its lock by itself at the time the line prints; for a crashed land without --pin or train land, rerun with --break-lock (refused while it is mid-push or mid-merge, between train slots less than 10 minutes, and for a live train run without --break-train-lock)',
   },
   // #3531: verify --train's slot stamp proof and gstack-restamp's staging of what it writes.
   QUEUE_TRAIN_UNSTAMPED: {
@@ -428,8 +428,8 @@ export const RELEASE_RESULT_CODES = {
   },
   QUEUE_LAND_CHECKS: {
     anchor: 'queue-land-checks', doc: 'crew/docs/troubleshooting.md',
-    summary: 'a check at the pin is red or pending, or a required check never ran there',
-    fix: 'wait for pending checks (gstack-pr-wait <n> --until green), fix a red one at a new head, or dispatch a missing required workflow on the branch; then rerun land',
+    summary: 'a check at the pin is red or pending, a required check never ran there, or every check there was skipped',
+    fix: 'wait for pending checks (gstack-pr-wait <n> --until green), fix a red one at a new head, dispatch a missing required workflow on the branch, or get a test to run where every check was skipped (for documentation alone, run the --docs-only command land prints); then rerun land',
   },
   QUEUE_LAND_MERGED_CHECKS: {
     anchor: 'queue-land-merged-checks', doc: 'crew/docs/troubleshooting.md',
@@ -460,7 +460,7 @@ export const RELEASE_RESULT_CODES = {
   // gstack-pr-wait (lib/pr-wait.ts): the landing-path PR watcher's two terminal codes.
   PR_WAIT_BLOCKED: {
     anchor: 'pr-wait-blocked',
-    summary: 'the --until condition cannot be met without action: a check failed, the branch conflicts with its base, the PR closed, ready is blocked by unresolved threads or a BEHIND branch, GitHub stayed unreachable, or --timeout passed',
+    summary: 'the --until condition cannot be met without action: a check failed, every check was skipped, the branch conflicts with its base, the PR closed, ready is blocked by unresolved threads or a BEHIND branch, GitHub stayed unreachable, or --timeout passed',
     fix: 'act on the event lines above it (fix the check, update or rebase the branch, resolve the threads), push, and start gstack-pr-wait again; after a timeout, start again with a larger --timeout or --timeout 0',
   },
   PR_WAIT_REFUSED: {

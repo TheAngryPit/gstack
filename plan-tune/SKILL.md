@@ -235,31 +235,14 @@ explicit.
    Options: A) Ship now (low ≈ 0.25) / B) Balanced /
    C) Get the design right (high ≈ 0.85)
 
-   After each answer, map A/B/C to the numeric value and save the declared
-   dimension. Write each declaration directly into
-   `$GSTACK_STATE_ROOT/developer-profile.json` under `declared.{dimension}`:
+   Map A/B/C to the numeric values and save every answered dimension, also when the
+   user stops partway (leave out the pairs they didn't answer):
 
    ```bash
-   # Ensure profile exists
-   ~/.claude/skills/gstack/bin/gstack-developer-profile --read >/dev/null
-   # Update declared dimensions atomically
-   GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-   _PROFILE="$GSTACK_STATE_ROOT/developer-profile.json"
-   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e "
-     const fs = require('fs');
-     const p = JSON.parse(fs.readFileSync('$_PROFILE','utf-8'));
-     p.declared = p.declared || {};
-     p.declared.scope_appetite = <Q1_VALUE>;
-     p.declared.risk_tolerance = <Q2_VALUE>;
-     p.declared.detail_preference = <Q3_VALUE>;
-     p.declared.autonomy = <Q4_VALUE>;
-     p.declared.architecture_care = <Q5_VALUE>;
-     p.declared_at = new Date().toISOString();
-     const tmp = '$_PROFILE.tmp';
-     fs.writeFileSync(tmp, JSON.stringify(p, null, 2));
-     fs.renameSync(tmp, '$_PROFILE');
-   "
+   ~/.claude/skills/gstack/bin/gstack-developer-profile --set-declared scope_appetite <Q1_VALUE> risk_tolerance <Q2_VALUE> detail_preference <Q3_VALUE> autonomy <Q4_VALUE> architecture_care <Q5_VALUE>
    ```
+   If it exits non-zero, nothing was saved: show its message and skip step 2, so the
+   questions come back next time.
 
 2. Touch the marker so the Setup gate doesn't re-fire:
    ```bash
@@ -419,19 +402,9 @@ is a trust boundary.
 
 3. After Y, write:
    ```bash
-   GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-   _PROFILE="$GSTACK_STATE_ROOT/developer-profile.json"
-   bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e "
-     const fs = require('fs');
-     const p = JSON.parse(fs.readFileSync('$_PROFILE','utf-8'));
-     p.declared = p.declared || {};
-     p.declared['<dim>'] = <new_value>;
-     p.declared_at = new Date().toISOString();
-     const tmp = '$_PROFILE.tmp';
-     fs.writeFileSync(tmp, JSON.stringify(p, null, 2));
-     fs.renameSync(tmp, '$_PROFILE');
-   "
+   ~/.claude/skills/gstack/bin/gstack-developer-profile --set-declared <dimension> <new_value>
    ```
+   If it exits non-zero, show its message instead of step 4; nothing was saved.
 
 4. Confirm: "Updated. Your declared profile is now: [inline plain-English summary]."
 
@@ -608,15 +581,12 @@ invokes via `/plan-tune distill` / `dream`.
    - The source quotes verbatim (proves user-origin)
    - What applying does (which file/key/dim changes)
 
-3. **On accept** (Y): apply via the bin. The skill also publishes the
-   nugget to gbrain when configured.
+3. **On accept** (Y): apply via the bin. `--to-brain` also saves the
+   nugget to gbrain when it is installed.
 
    For `memory-nugget`:
    ```bash
-   # If gbrain is configured, mirror via MCP first.
-   # (Pseudo — actual gbrain call happens at the agent layer via
-   # mcp__gbrain__put_page; the bin records the published flag.)
-   ~/.claude/skills/gstack/bin/gstack-distill-apply --proposal N --gbrain-published true|false
+   ~/.claude/skills/gstack/bin/gstack-distill-apply --proposal N --to-brain
    ```
 
    For `preference`:
@@ -635,15 +605,11 @@ invokes via `/plan-tune distill` / `dream`.
    the gate offers it again. `gstack-distill-apply` has no dismiss flag; the
    next distill run overwrites the proposals file.
 
-5. **gbrain integration.** When `mcp__gbrain__*` tools are available in
-   this session:
-   - On `memory-nugget` apply: `mcp__gbrain__put_page` with the nugget +
-     `mcp__gbrain__extract_facts` + `mcp__gbrain__add_tag`. Then pass
-     `--gbrain-published true` to the bin so
-     the proposals file records the mirror.
-   - When gbrain isn't configured (no MCP tools), the bin's local file
-     write is the durable source-of-truth and the PreToolUse hook reads it
-     via memory injection.
+5. **gbrain integration.** `--to-brain` saves the nugget as a page and
+   prints `BRAIN: saved <slug>`, or `BRAIN: not saved` and why. Don't save it
+   again another way. The bin's local file write is the durable
+   source-of-truth either way, and the PreToolUse hook reads it via memory
+   injection.
 
 ---
 

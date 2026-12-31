@@ -77,7 +77,7 @@ the byte-pinned `/gstack-ship` renders in `test/fixtures/golden/`).
 | Key | Meaning |
 |---|---|
 | `runner` | the local test command with `{files}` (gstack: `bun test --timeout=30000 {files}`, the 30 s per-test timeout CI uses); set, the local lane gives it only the selected files its tool runs, judged by extension (JS/TS files for `bun test`, `node --test`, `deno test`, vitest, jest, mocha, ava or playwright; `.py` files for pytest; each matched as a whole word, so `npx vitest run` counts and `tests/node/run.sh` does not; every file for any other command, such as a `node scripts/run-tests.js` dispatcher, or one naming both), and the lanes detail names each file it cannot run as not run and not counted as covered, so a `*_test.py` never reaches a local `bun test` (no Python lane runs beside a declared runner; `gstack-checks` marks the `tests` check `INCOMPLETE` when the declared runner cannot run any selected file, and surfaces unsupported files in `NOT_COVERED` / `not_covered` alongside runnable files without claiming CI owns them; the remote gate and `test_backend` commands still receive the whole selection, a declared test tree's tests included, since that exclusion is local-only); unset, it is detected (bun, vitest or jest for JS/TS files, pytest when python3 can import it (else `pytest` or `python3` is named missing), `node --test`, and `flutter test`/`dart test` per Dart package root, through fvm when that package or an ancestor pins it with `.fvmrc` or `.fvm/fvm_config.json` and fvm is on PATH; `cargo test -p <name>` per Rust crate, run from the root of the workspace the crate is a member of (Cargo's `members` globs, `exclude` and `package.workspace`), else the crate directory; a JS/TS test whose nearest package.json is a nested package declaring vitest or jest (a dependency or its `test` script) runs from that package, with package-relative paths, through the package manager its `packageManager` field or the nearest lockfile up to the repo root names: `pnpm exec`, `yarn`, `bun x`, else `npx`; a JS/TS test file that imports `@playwright/test` at the start of a line, or takes `test` from a repo module that takes `test` from it (Playwright's fixtures pattern, followed through named and `export *` re-exports and `index` modules up to 8 deep, never outside the repo; only the module `test` comes from), runs as `playwright test --reporter=list` from its nearest package through that same package manager, whatever the unit runner is, a type-only import (`import type …`, or one whose every specifier is `type X`) does not count, file arguments are passed as escaped regexes anchored to the path (Playwright reads them as regexes), and a run where every test fails and Playwright says its browser is not installed is `PREGATE_ENVIRONMENT` (a partial install, where some tests pass, stays the diff's failure); a `.js`, `.mjs` or `.cjs` test that loads `node:test` in a statement starting a line, and loads neither vitest nor `@jest/globals`, runs through `node --test` from the repo root even when the repo or its package declares vitest or jest (which find no suite in such a file), while a bun repo keeps `bun test` for it; every other test keeps the root detection, split by language when no one runner fits them all, so `.mjs` and `.py` root tests each get their own runner); nothing detected, a Dart SDK, cargo or package manager missing from PATH, a `.dart` file with no `pubspec.yaml` above it, a `.rs` file outside any crate, or one in a crate whose name Cargo would reject (anything but letters, digits, `_` and `-`), is `incomplete` (the runnable groups still run, so a real failure still fails) |
-| `dependencies` | glob → test files for subprocess targets, runtime reads and generated inputs the import graph cannot see; `[]` declares "no lane needed" (docs, licences). A `[]` on a folder inside a test directory (`test/`, `tests/`, `spec/` or `__tests__/`, as in `"tests/live/**": []`; never the whole directory, so `"test/**": []` changes nothing) is the repo's statement that the tests under it run in their own tier, not in /gstack-ship's local lane: pregate keeps every selected test under that glob out of the local lane, whether touched or picked through an import (a test `.gstack/always-run.json` names still runs; the remote side is unchanged: the remote gate, `test_backend` and any remote platform lane that selects the test still owe it; and only a base-branch or user-owned policy's `[]` counts, never a bootstrap head file read under `--policy-from` head when neither exists), and prints `declared test tree <glob>: N test file(s) not run in the local lane` in the `lanes` lines it records; tests outside the glob still run, and a `[]` on any other glob never skips a test. A `[]` that matches a deleted test does not skip it: the deleted test still runs its owning suite, and a file naming it that `[]` covers (a durations list) counts as covered. With this key present, even empty, the policy [declares lanes](#lane-requirements). For a test tree outside those four folders, such as a Playwright suite that needs servers, see `local_skip` |
+| `dependencies` | glob → test files for subprocess targets, runtime reads and generated inputs the import graph cannot see (`gstack-pregate validate` and `lanes --explain` warn with the entry when a listed path can never select a test: it does not exist, or it is no test and no test depends on it); `[]` declares "no lane needed" (docs, licences). A `[]` on a folder inside a test directory (`test/`, `tests/`, `spec/` or `__tests__/`, as in `"tests/live/**": []`; never the whole directory, so `"test/**": []` changes nothing) is the repo's statement that the tests under it run in their own tier, not in /gstack-ship's local lane: pregate keeps every selected test under that glob out of the local lane, whether touched or picked through an import (a test `.gstack/always-run.json` names still runs; the remote side is unchanged: the remote gate, `test_backend` and any remote platform lane that selects the test still owe it; and only a base-branch or user-owned policy's `[]` counts, never a bootstrap head file read under `--policy-from` head when neither exists), and prints `declared test tree <glob>: N test file(s) not run in the local lane` in the `lanes` lines it records; tests outside the glob still run, and a `[]` on any other glob never skips a test. A `[]` that matches a deleted test does not skip it: the deleted test still runs its owning suite, and a file naming it that `[]` covers (a durations list) counts as covered. With this key present, even empty, the policy [declares lanes](#lane-requirements). For a test tree outside those four folders, such as a Playwright suite that needs servers, see `local_skip` |
 | `local_skip` | folder globs whose Playwright specs stay out of the local lane, for an end-to-end tree outside `test/`, `tests/`, `spec/` and `__tests__/` that needs servers only CI starts (as in `"local_skip": ["apps/web/e2e/**"]`; #4709). Each entry ends in `/**` and names at least one literal folder, so `**`, `*/**` and a file glob such as `apps/web/e2e/*.spec.ts` are refused. Only a file Playwright plainly owns is left out: a JS/TS file under a `package.json` whose own `test` comes from `@playwright/test` (an `import`, or a repo fixture module that takes it from there) and that loads no unit runner (vitest, `@jest/globals`, `bun:test`, `node:test`); an import written inside a template string or a comment does not count. Every other test under the glob keeps its runner and is named on a `local_skip <glob>: N selected test file(s) under it are not Playwright specs, so local_skip keeps them in the local lane` line, so an over-wide glob such as `apps/web/**`, or a unit test that borrows a Playwright helper such as `expect`, never skips a unit test, and the key stays Playwright-only (a wider skip would be a new key). A spec that takes `test` through `require` or a tsconfig path alias is not recognised and still runs. Skipped specs print `declared test tree <glob>: N test file(s) not run in the local lane (listed in local_skip in <policy>; …)`; a test `.gstack/always-run.json` names still runs, a glob that is also a `[]` test tree keeps that wording, and `--explain` names a glob matching no test file. The remote side is unchanged: the remote gate, `test_backend` and any remote platform lane that selects the spec still owe it, and with none of those the repo's own CI is what runs it. The key does not [declare lanes](#lane-requirements), and only a base-branch or user-owned policy's `local_skip` counts: under `--policy-from head` a branch that adds or changes it is refused as loosening, and a bootstrap head file's drops nothing. Older gstack refuses the unknown key, so a repo adopting it should set `min_gstack_version` in `.gstack/ship-policy.json` (an older install then says to upgrade) |
 | `empty_lanes` | extra globs for the docs/no-tests empty lane. Any Markdown file already qualifies with no pin file when no test depends on it (the same import graph as other files: a quoted path, a `join()` of path segments, an import, or a `dependencies` entry). reStructuredText and AsciiDoc count as Markdown here. README, CHANGELOG, CONTRIBUTING, LICENSE, AGENTS and CLAUDE qualify even without `.md`, root `CITATION.cff` qualifies by exact case, and so does licence text under any vendored name (`roboto-LICENSE.txt`, `LICENSE-MIT`, `licenses/*.txt`). Source code and files under a test directory never qualify. A test that reads the file still selects that test |
 | `selection` | `workflow.yml/job` → a command printing the lane's file list, for matrices a planner computes (gstack: `scripts/test-free-shards.ts --list`) |
@@ -91,7 +91,7 @@ the byte-pinned `/gstack-ship` renders in `test/fixtures/golden/`).
 | `price_file` | repo-relative path of the paid gate's call-plan data file (`GSTACK_EVAL_CALLS v1`); `gstack-eval-plan price-gate` prices from it and never executes anything ([docs/eval-calls.md](eval-calls.md)) |
 | `stall_timeout_s` | seconds a test command may print nothing while using under a tenth of one CPU before its process group is killed and the check is `incomplete` (`PREGATE_STALLED`); default 300, `0` disables; `--stall-timeout` overrides; the `--remote` gate is exempt (see [supervision](#supervision)) |
 | `timeout_s` | seconds each runner process may take (the unit-file group, each serial file, each guard without its own `timeout_s`, and the remote gate's deadline) when `--timeout` is not passed; 1 to 3600, default 600 (`--step-timeout`, or a trusted base `step_timeout_s` above it, replaces the default; see [supervision](#supervision)). In the `finish` fallback, this is how a repo with long lanes sets theirs. The whole pregate run under a /gstack-ship step has a separate budget, `step_timeout_s` below |
-| `step_timeout_s` | seconds the whole pregate run under one /gstack-ship step may take, every check and lane together (the guards `gstack-ship-release push` runs), when that command's `--step-timeout` is not passed; 1 to 86400, default 3600. Read from the base branch only; pregate itself uses it only as the per-runner timeout of a local run when the base policy sets no `timeout_s`, `--timeout` and `--step-timeout` are not passed, and it exceeds 600 s. A run stopped at it prints `PREGATE: time limit hit` (see [the step budget](#step-timeout)) |
+| `step_timeout_s` | seconds the whole pregate run under one /gstack-ship step may take, every check and lane together (the guards `gstack-ship-release push` runs), and then `git push` with the repository's pre-push hook again (at least 600 there), when that command's `--step-timeout` is not passed; 1 to 86400, default 3600. Read from the base branch only; pregate itself uses it only as the per-runner timeout of a local run when the base policy sets no `timeout_s`, `--timeout` and `--step-timeout` are not passed, and it exceeds 600 s. A run stopped at it prints `PREGATE: time limit hit` (see [the step budget](#step-timeout)) |
 | `remote_gate` | the repo's remote test gate command; under 8 cores the local test tier becomes a `requires-remote` obligation naming it, and `--remote` runs it (see [remote gate](#remote-gate)) |
 | `run_profiles` | a map from each profile name to `{ workflow, events, jobs, artifact, max_age_hours?, os?, skippable?, tree_log_step? }`: the GitHub Actions runs `clear --run` verifies as evidence on the identical tree; a profile named after a lane (`free-tests.yml/macos-named-regressions`) clears that lane (see [run evidence](#run-evidence)). `--from-run` and the reuse job verify runs against them too ([from-run](#from-run), [CI reuse](#ci-reuse)) |
 | `remote_gate_runs` | `{ profiles, inventory, skipped? }`: the run profiles that together clear `pregate.json/remote_gate`, the command that prints the remote gate's test files, one per line, which their runs must cover, and an optional command that prints which selected files the gate itself never runs (see [run evidence](#run-evidence)) |
@@ -230,7 +230,8 @@ Two stages with separate clocks, both printed:
   pointer files scan as text. A merge-base diff git does not finish
   (an error, a kill or a full buffer) is `PREGATE_ENVIRONMENT`, never a pass.
   The pass line names the files read: `12 added lines clean in 3 files (1 binary)`.
-  The check then reads every commit on HEAD that origin doesn't have, because
+  The check then reads every commit on HEAD that origin doesn't have (or the remote the branch
+  pushes to, when `branch.<name>.pushRemote` or `remote.pushDefault` names another one), because
   a push publishes those too: a key that one commit adds and a later commit
   deletes still fails. It asks every repository a push to origin goes to which
   commits it has (never stopping for a passphrase or a host key), and doesn't
@@ -245,6 +246,18 @@ Two stages with separate clocks, both printed:
   commit counts only for lines neither side had. The allowlist covers these
   lines too, and a pin counts when the file at that commit has the pinned
   bytes.
+  Some keys are known only by a line near them: an AWS secret by its name, a
+  private key by its `BEGIN` line. When a pushed commit adds such a value, the
+  check reads the whole file at every pushed commit that changes it
+  (`lib/split-keys.ts`), so the two may come from different commits. Only a value a
+  pushed commit added counts, and the row names that commit; an old key on a
+  line nobody touched never fails, nor does one put back, repeated or indented
+  anew that stood beside its marking text in that file before the push. One copied
+  from another file, or a private key wrapped at another width, counts as new.
+  Some files are read by their added lines alone, so there both lines have to come
+  from one commit: a file over 64 MiB (counted after decoding), marking text
+  written with HTML entities or combining characters, and a line of a private key
+  with a string prefix (`b"…"`) or a comment after it.
 - `strays`: a new file at the repository root (outside conventional root files such as `README`, `LICENSE`, `CITATION.cff`, and standard manifests), a new top-level directory, or a
   scratch name (`zz-*`, or `tmp` or `scratch` as the whole name stem, optionally
   numbered: `tmp.js`, `tmp2.js`, `tmp_1.txt`, `scratch.md`, but not
@@ -414,7 +427,12 @@ Two stages with separate clocks, both printed:
   the removed test path when no remaining test maps it (`package.json` mentions
   only in non-script fields such as `files`, `exports`, or `description`,
   Makefile comments, and workflow comments or `on:` trigger filters keep the
-  ordinary namer rule; #3537). A
+  ordinary namer rule; #3537). An edited runner config also runs the tests its
+  new or changed commands name (`<test> (named by an edited command in
+  <config>)` under `--explain`): a changed `package.json` script, a changed
+  workflow step, or anything a changed Makefile or `*.mk` names. The test runs
+  the way your other tests do, not through the edited command, and a script
+  that reaches a test through another script or a variable is not followed. A
   Markdown file counts only when a rendered link points to the test (`[alpha](../test/alpha.test.js)`,
   a `[label]: …` definition, or an HTML `href`/`src`, ignoring code spans and fences), resolved against
   its own directory (or the repository root for a leading `/`, stripping trailing `:line` ranges and
@@ -690,6 +708,13 @@ PREGATE: time limit hit (the pre-push guards' pregate ran past its 3600 s budget
 
 The STOP after it names the way out: `--step-timeout <s>` for one run, or
 `step_timeout_s` for every run in the repo.
+
+`git push` comes after the guards and runs the repository's own pre-push hook.
+It gets the same budget again, on its own clock; a `step_timeout_s` under 600
+counts as 600 s there, and an explicit `--step-timeout` counts as given. When it
+runs out, git, the hook and what the hook started are stopped, and the remote is
+asked whether it already has the commit: if so the push counts as done, if not
+it ends with `PUSH_GIT_FAILED`.
 
 <a id="remote-gate"></a>
 ## Small machines and the remote gate
@@ -1845,7 +1870,7 @@ any changed path, a rename's or deletion's old path included, either:
   `tsconfig.json`, `bunfig.toml` and its test preload `test-setup.ts`, `setup`, `scripts/build*`, `scripts/ci-*`,
   `browse/**`, the files the zsh and probe tests walk (`**/SKILL.md`, `**/*.md.tmpl`, `scripts/resolvers/**`), the
   helpers the job's tests drive
-  (`bin/gstack-codex-probe*`, `bin/gstack-settings-hook*`, `bin/gstack-memory-ingest*`, `bin/gstack-design-detect*`,
+  (`bin/gstack-codex-probe*`, `bin/gstack-settings-hook*`, `bin/gstack-memory-ingest*`,
   `bin/gstack-paths*`, `bin/gstack-state-root*`, `bin/gstack-bun-version*`, `ubicloud/**`), the pin files and the
   classifier itself; or
 - is a file the job reaches: starting from the test files the workflow names in the job and from `scripts/build.sh`
@@ -2222,6 +2247,13 @@ those, each with its scope and its reason:
   bar about one time in six; a fallback after an environment read
   (`process.env.TOKEN ?? "<key>"`); a declaration that does not start its
   line; a value on the line after its `=`; `.vue`, `.svelte` and other files.
+- JSON in one line: a quoted field after a `{` or `,`
+  (`{"db": {"password": "<value>"}}`, also with escaped quotes) reports as
+  `env.kv.json`. In a `.json`, `.json5`, `.jsonc` or `.jsonl` file it is judged
+  like the same field on its own line. In any other text, and for a field named
+  exactly `"key"`, the value must look random, as in a JavaScript declaration
+  above. Known limits, not read by this rule: a `session` field, which mostly
+  holds an id; a secret inside an array; a name without quotes.
 - JSON key paths (GBRA-108): in a `.json`, `.json5`, `.jsonc` or `.jsonl`
   file, a field named exactly `"key"` whose value is a short lowercase path of
   words (`"key": "sources/vector-index"` in a
@@ -2566,10 +2598,17 @@ install-prepush-hook`, no reinstall needed) or the standalone preflight runs:
 gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no-skip] [--json]
 ```
 
-- **Boundary.** Every commit the push publishes: `git rev-list <local sha>
-  --not --remotes=<remote>` (and the remote tip when the ref exists); a
-  destination with no refs means everything reachable. `--range` names the
-  commits explicitly.
+- **Boundary.** Every commit the push publishes: those the destination doesn't
+  have. The destination is asked, because a clone still lists a branch that was
+  deleted there. One with no refs means everything reachable. If it can't be
+  asked, the hook checks every commit; `gstack-pregate sealed` stops, or for
+  your own remotes (`upstream`, `origin` or the only one) checks every commit
+  that the base branch didn't have at your last fetch and says so. Without
+  `--remote` it checks where gstack pushes (`origin`, unless git's `pushRemote`
+  or `pushDefault` names another), and also the remote a plain `git push` takes
+  the branch to.
+  `--range` names the commits explicitly. Without a `sealed` policy the
+  preflight asks nothing.
 - <a id="sealed-skip"></a>**Skipped commits.** When the base branch resolves, a
   listed commit is not rescanned when the destination already holds it or its
   patch already landed. Held: an ancestor of the destination's own
@@ -2578,7 +2617,8 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   lookup lists and fetches at most 50 refs within 20 seconds (receipted, sink
   `sealed-guard`) and deletes the fetched refs afterwards. Landed: the commit's
   own `git patch-id --verbatim` equals a base commit's since the merge-base and
-  so does its diff, apart from blob ids and line numbers; a merge never matches,
+  so does its diff, apart from blob ids and line numbers, and the destination
+  still has that base commit; a merge never matches,
   and above 2,000 base or 400 listed commits this check is off. A landed commit
   skips only the path and text rules: `sealed.label_join` judges the whole file
   at that commit, which the base may never have held, so it still runs. Nothing
@@ -2675,13 +2715,19 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   and `identifier_keys` came with the release whose CHANGELOG adds
   `sealed.label_join`. Raise `min_gstack_version` in
   `.gstack/ship-policy.json` to that release before landing the key.
-- **Policy.** The union of the destination base branch's `sealed` and the
-  pushed commit's: a push can tighten it, never relax it (`allow_paths` come
-  from the base branch alone, and a pushed deny glob cannot override one). The
-  `SEALED:` line names both as `policy=<remote>/<base> + commit <sha12>`.
+- **Policy.** The union of the `sealed` on the main branches of your own
+  remotes (`upstream`, then `origin` or the only one), on the destination's base
+  branch and in the pushed commit: a push can tighten it, never relax it. `allow_paths` and waivers count only while every one of
+  those main branches with a `sealed` key has them, so an exemption that was
+  taken back doesn't live on in a fork's older main; a pushed commit adds none,
+  and a pushed deny glob cannot override one. If the clone doesn't know which
+  branch of a remote is its main one (no `<remote>/HEAD`, `main` or `master`),
+  the rules of all its branches count and their exemptions don't:
+  `git remote set-head <remote> --auto` settles it. The
+  `SEALED:` line names them as `policy=<remote>/<base> + commit <sha12>`.
   `gstack-pregate sealed` only checks and never pushes, so confirm a push with
   `git ls-remote <remote> <ref>`. A malformed or
-  unreadable policy refuses. Waivers come only from the base branch's
+  unreadable policy refuses. Waivers come only from those branches'
   `.gstack/sealed-allow.tsv` (`rule<TAB>path<TAB>sha<TAB>reason`) and are
   listed on every push. A waiver counts only when `sha` is the finding's full
   commit sha (40 hex characters, 64 in a SHA-256 repository); a shortened or
@@ -2689,12 +2735,21 @@ gstack-pregate sealed [--range <a..b>] [--remote origin] [--base <branch>] [--no
   (`ignored waiver <rule>  <path>  sha <value> (...)`) with the finding's full
   commit, which needs a review before anyone waives it.
   `--json` lists them as `ignoredWaivers`.
-- **Visibility.** `sealed.visibility` from the base branch, else a cache under
+- <a id="sealed-visibility"></a>**Visibility.** GitHub decides: a cache under
   the state root (`sealed-visibility.json`: a `public` answer for 24 hours, a
   `private` one for 1 hour before it may turn a refusal into a warning), else
-  `gh repo view --json visibility` (5 s). Unknown, unreadable or newly created
-  counts as public. Public refuses (`SEALED_OUTPUT_REFUSED`, exit 1); private
-  warns.
+  `gh repo view --json visibility` (5 s). `sealed.visibility: "public"` always
+  counts on the destination's own main branch or in a pushed commit. `"private"`
+  counts only when GitHub gives no answer, and only for one repository, because
+  every copy carries that line, a public fork too: `upstream` when its main
+  branch says it, else `origin` or the only remote. Even then the guard first
+  tries to read the repository over HTTPS without signing in, and one that
+  answers is public. For another repository that
+  `gh` can't read, such as a private fork on GitLab, say so in your clone:
+  `git config --add gstack.sealed.privateRemote gitlab.com/<you>/<repo>`.
+  Anything else counts as public. Public refuses (`SEALED_OUTPUT_REFUSED`,
+  exit 1); private warns. A push with nothing sealed in it to a repository
+  declared private asks `gh` nothing.
 
 Capy's pull-request tool may not run local git hooks, so an agent runs
 `gstack-pregate sealed` before any push or PR creation in a repo with a

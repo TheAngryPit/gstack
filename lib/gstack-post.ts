@@ -39,6 +39,7 @@ import { checkTitle, loadPlainTitlePolicy, PLAIN_TITLE_POLICY_PATH, type PlainTi
 import { OLD_FOOTER, bodyFindingLine, checkBodyShape, foldSections, headingLines, keepFor, unfoldSections } from "./pr-body-shape";
 import { RECEIPT_FENCE, RUNS_FENCE, RUNS_RE, extractReceipt, placeReceipt, renderReceiptBlock, validateReceipt } from "./ship-receipt";
 import type { ShipReceipt } from "./headless-artifacts";
+import { pushDestination } from "./push-destination";
 import { canonicalRemote } from "./remote-identity";
 import { parseChangelog } from "./changelog-check";
 import { versionWidth } from "./version-source";
@@ -587,7 +588,7 @@ const lineIdSpans = (text: string, line: number): Span[] => RECEIPT_LINE_IDS.fla
  * renderReceiptBlock's rendering of it: each ci_carried[].run, flaky_exception[].runs[] and issues.flakes[].run value that is a run id (11 to 20
  * digits, with an optional /attempt), the run value when it is a gstack-skill-start session id, and the RECEIPT_LINE_IDS values inside the
  * pregate and requires_remote[] values. In every closed ```gstack-receipt-runs``` block that opens outside any other fence (gstack#4725), the top-level run value of each line that is a
- * JSON object byte-identical to its JSON.stringify rendering, with a 40-hex head and a run that is a gstack-skill-start session id. On every line
+ * JSON object byte-identical to its JSON.stringify rendering, with a full head (40 or 64 hex) and a run that is a gstack-skill-start session id. On every line
  * outside a fenced code block that opens with a receipt-line prefix (RECEIPT_LINE), its RECEIPT_LINE_IDS values. Only
  * those writers' own output qualifies, so a hand-written, schema-invalid, malformed or unclosed block exempts nothing, and the same number in
  * prose, in any other code block (a receipt-prefixed line inside one included), on a line without a receipt prefix or under any other key still reports.
@@ -645,7 +646,7 @@ function receiptIdSpans(text: string): Span[] {
     for (let i = open + 1; i < close; i++) {
       let entry: Record<string, unknown>;
       try { entry = JSON.parse(lines[i]!); if (entry === null || typeof entry !== "object" || Array.isArray(entry) || JSON.stringify(entry) !== lines[i]) continue; } catch { continue; }
-      if (typeof entry.head !== "string" || !/^[0-9a-f]{40}$/.test(entry.head) || typeof entry.run !== "string" || !SESSION_ID.test(entry.run)) continue;
+      if (typeof entry.head !== "string" || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(entry.head) || typeof entry.run !== "string" || !SESSION_ID.test(entry.run)) continue;
       const before = Object.keys(entry).slice(0, Object.keys(entry).indexOf("run"));
       const from = JSON.stringify(Object.fromEntries(before.map(k => [k, entry[k]]))).length + (before.length ? 1 : 0) + '"run":'.length;
       spans.push({ line: i + 1, from, to: from + JSON.stringify(entry.run).length - 1, card: true });
@@ -942,9 +943,16 @@ export function runPost(argv: string[], env: PostEnv, configBin = "gstack-config
         if (view.status !== 0 || !dest.repo) { env.err(`gstack-post: cannot resolve the repository gh would have written to (gh repo view${ghRepo ? ` ${ghRepo}` : ""} --json nameWithOwner,url: ${view.stderr.trim().split("\n")[0] || "no repository"}); nothing was handed off\n`); return EXIT.cliFailed; }
         const origin = remote.segments.join("/");
         if (req.target !== undefined && !/^[1-9][0-9]*$/.test(req.target) && origin.toLowerCase() !== dest.repo.toLowerCase()) { env.err(`gstack-post: target ${req.target} names ${origin}, but the hand-off goes to ${dest.repo}, the repository gh resolves (gh repo set-default or GH_REPO); pass the number of the ${dest.repo} pull request or issue; nothing was handed off\n`); return EXIT.usage; }
-        if (req.op === "pr-create" && head && !head.includes(":") && origin.toLowerCase() !== dest.repo.toLowerCase()) {
-          if (remote.host.toLowerCase() !== dest.host.toLowerCase() || remote.segments.length !== 2) { env.err(`gstack-post: pr-create from ${remote.host}/${origin} into ${dest.host}/${dest.repo}: the head branch is on another host or a nested namespace, so the host's PR tool cannot name it; pass --head <owner>:<branch>; nothing was handed off\n`); return EXIT.usage; }
-          head = `${remote.segments[0]}:${head}`;
+        if (req.op === "pr-create" && head && !head.includes(":")) {
+          const to = pushDestination(head, args => env.run("git", args));
+          if ("error" in to) throw new UsageError(to.error);
+          const from = to.remote === "origin" ? remote : hostedId(env.run("git", ["remote", "get-url", "--push", to.remote]).stdout);
+          if (!from) throw new UsageError(`cannot read which repository ${to.remote} pushes to; pass --head <owner>:<branch>`);
+          const pushed = from.segments.join("/");
+          if (pushed.toLowerCase() !== dest.repo.toLowerCase()) {
+            if (from.host.toLowerCase() !== dest.host.toLowerCase() || from.segments.length !== 2) { env.err(`gstack-post: pr-create from ${from.host}/${pushed} into ${dest.host}/${dest.repo}: the head branch is on another host or a nested namespace, so the host's PR tool cannot name it; pass --head <owner>:<branch>; nothing was handed off\n`); return EXIT.usage; }
+            head = `${from.segments[0]}:${head}`;
+          }
         }
       }
       let line: string;

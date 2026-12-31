@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { OUTSIDE_VERDICT_REQUEST, outsideVoiceCommand, outsideVoiceFor, outsideVoicePreflight, outsideVoiceInvocation } from '../scripts/resolvers/outside-voice';
-import { generateAdversarialStep, generateCodexDocReview, generateCodexPlanReview } from '../scripts/resolvers/outside-voice-steps';
+import { generateAdversarialStep, generateCodexPlanReview } from '../scripts/resolvers/outside-voice-steps';
 import { validateOutsideReview } from '../lib/outside-review-result';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { ALL_HOST_CONFIGS } from '../hosts';
@@ -46,7 +46,7 @@ test('ship design-lite honors codex_reviews like every other opt-in caller (#310
   }
 });
 
-test('CEO and Eng describe the actual disabled route and completion validator', () => {
+test('the CEO review describes the actual disabled route and completion validator', () => {
   for (const host of ALL_HOST_CONFIGS) {
     for (const skillName of ['plan-ceo-review', 'plan-eng-review']) {
       const ctx: TemplateContext = { host: host.name, skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, paths: HOST_PATHS[host.name] };
@@ -112,17 +112,16 @@ test('CEO and Eng describe the actual disabled route and completion validator', 
 });
 
 // Value: protects=the plan-review run header offers only CODEX_MODE values its own preflight prints (gates 40477638211 and
-// 40454750574 judged "(or unverified)" a branch nothing can enter), while the doc review keeps "(or unverified)" exactly where
-// its codex preflight can print it; fails_when=a run header admits a mode no fence echoes or assigns, the routing row stops
-// naming the non-ready modes the fence prints, or the doc review loses the branch on a host whose preflight still prints it;
-// why_new=the routing-row pins above check one row's wording, not that the header, the routing row and the fence agree on the
+// 40454750574 judged "(or unverified)" a branch nothing can enter);
+// fails_when=a run header admits a mode no fence echoes or assigns, or the routing row stops naming the non-ready modes the
+// fence prints; why_new=the routing-row pins above check one row's wording, not that the header, the routing row and the fence agree on the
 // mode set; seam=none; no_claim=the judged clarity of the surrounding prose.
-test('plan-review and doc-review run headers admit only the CODEX_MODE values their preflight prints', () => {
+test('plan-review run headers admit only the CODEX_MODE values their preflight prints', () => {
   const fenceModes = (output: string) => [...new Set([...output.matchAll(/\`\`\`bash\n([\s\S]*?)\n\`\`\`/g)]
     .flatMap(fence => [...fence[1].matchAll(/(?:echo 'CODEX_MODE: |_CODEX_MODE=")([a-z_]+)/g)].map(match => match[1])))].sort();
   const headers = (output: string) => [...output.matchAll(/^\*\*If \`CODEX_MODE:[^\n]*$/gm)].map(match => match[0]);
   for (const host of ALL_HOST_CONFIGS) {
-    for (const skillName of ['plan-ceo-review', 'plan-eng-review', 'plan-devex-review']) {
+    for (const skillName of ['plan-ceo-review', 'plan-devex-review']) {
       const ctx: TemplateContext = { host: host.name, skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, paths: HOST_PATHS[host.name] };
       const output = generateCodexPlanReview(ctx);
       const where = `${host.name} ${skillName}`;

@@ -85,11 +85,13 @@ Claude Code hooks (docs/skill-routing-and-contracts.md):
                     Block once when a contract skill ends without its
                     required outputs (Stop). Saved as skill_contracts.
   --destructive-guard / --no-destructive-guard
-                    Run /careful's destructive-command check before every
-                    Bash and PowerShell call (PreToolUse). Saved as
-                    destructive_guard.
-                    destructive_guard is on by default; skill_routing and
-                    skill_contracts are off by default (flag, env, or config).
+                    Run every /careful check before every Bash and
+                    PowerShell call (PreToolUse), or none. Saved as
+                    destructive_guard. By default (wipes, or
+                    --destructive-guard=wipes) the check asks nothing and only
+                    refuses a wipe of a disk, the home folder, or a system or
+                    personal folder. skill_routing and skill_contracts are off
+                    by default (flag, env, or config).
   --ceo-review-gate / --no-ceo-review-gate
                     After /plan-ceo-review loads, block its final stop (and a
                     review subagent's) until the output file ranks the top
@@ -123,7 +125,7 @@ Skill packs (packs/skill-packs.json):
                     and skill_includes without replacing them.
 
 Examples:
-  ./setup                          # install Core pack (9 skills) for Claude Code
+  ./setup                          # install Core pack (10 skills) for Claude Code
   ./setup --pack design,ios        # Core + Design + iOS packs
   ./setup --pack full              # install all gstack skills
   ./setup --add-include digital-twin         # add one opt-in skill without wiping packs
@@ -337,7 +339,7 @@ PLAN_TUNE_HOOKS_MODE=""   # "" = resolve from env/config/prompt; "yes"/"no" = ex
 TIMELINE_STOP_HOOK_MODE=""  # "" = resolve from env/config; "yes"/"no" = explicit (#2677)
 SKILL_ROUTING_MODE=""       # "" = resolve from env/config; "on"/"off" = explicit (GST-1088)
 SKILL_CONTRACTS_MODE=""     # "" = resolve from env/config; "on"/"off" = explicit (GST-1088)
-DESTRUCTIVE_GUARD_MODE=""   # "" = resolve from env/config; "on"/"off" = explicit (GST-3110)
+DESTRUCTIVE_GUARD_MODE=""   # "" = resolve from env/config; "wipes"/"on"/"off" = explicit (GST-3110)
 CEO_REVIEW_GATE_MODE=""     # "" = resolve from env/config; "on"/"off" = explicit (GST-1461)
 MODEL_OVERRIDE=""
 MODEL_OVERRIDE_SET=0
@@ -1123,6 +1125,8 @@ SOURCE_GSTACK_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 # One state root for everything setup writes (bin/gstack-state-root.sh, docs/state-root.md).
 . "$SOURCE_GSTACK_DIR/bin/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $SOURCE_GSTACK_DIR/bin/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 gstack_state_root_select; GSTACK_STATE_ROOT="$_gstack_sr_root"
+# Is this somebody's first gstack? Asked before this run leaves any trace itself.
+if . "$SOURCE_GSTACK_DIR/bin/gstack-telemetry-default.sh" 2>/dev/null; then gstack_teldef_look "$SOURCE_GSTACK_DIR"; fi
 # Canonicalize a path even when leaf components do not exist yet, collapsing
 # trailing slashes, repeated slashes, '/.' segments, and symlinks on the nearest
 # existing ancestor so default-$HOME isolation checks cannot be bypassed.
@@ -1425,7 +1429,7 @@ _resolve_active_skill_packs() {
   GSTACK_ENABLED_SKILLS=""
   GSTACK_SELECTED_PACKS="core"
   GSTACK_SELECTED_INCLUDES=""
-  GSTACK_ENABLED_COUNT=10
+  GSTACK_ENABLED_COUNT=11
   GSTACK_PACKS_IS_CORE_ONLY=1
   GSTACK_PACKS_IS_FULL=0
   _EFFECTIVE_SKILL_PACKS=""
@@ -1446,8 +1450,8 @@ _resolve_active_skill_packs() {
     _EFFECTIVE_SKILL_INCLUDES="$(_saved_skill_includes)"
   fi
   if ! gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "$_EFFECTIVE_SKILL_PACKS" "$_EFFECTIVE_SKILL_INCLUDES"; then
-    echo "  warning: stored skill_packs/skill_includes invalid; falling back to Core pack (9 skills)." >&2
-    gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review ship careful freeze unfreeze "
+    echo "  warning: stored skill_packs/skill_includes invalid; falling back to Core pack (10 skills)." >&2
+    gstack_packs_resolve "$_SKILL_PACKS_REGISTRY" "core" "" || GSTACK_ENABLED_SKILLS=" office-hours autoplan plan-ceo-review plan-eng-review review ship captain careful freeze unfreeze "
   fi
   _EFFECTIVE_SKILL_PACKS="$GSTACK_SELECTED_PACKS"
   _EFFECTIVE_SKILL_INCLUDES="$GSTACK_SELECTED_INCLUDES"
@@ -1904,7 +1908,7 @@ fi
 # residue): the preamble's jargon list, question registry and AskUserQuestion
 # docs, the review checklists and specialists, /plan-devex-review's Hall of
 # Fame, /autoplan's DRIVER.md, the test-value bar and VERSION.
-# And crew/lib, which bin and lib import (the crew/ move, GST-1833), plus the
+# And crew/bin, which /captain runs, and crew/lib, which bin and lib import (the crew/ move, GST-1833), plus the
 # scripts/ modules they import: a root whose bin and lib are copies (Windows)
 # needs them beside it to start (/review and /gstack-ship's review planner imports
 # fix-check.ts), and the two classifiers bin/gstack-question-preference
@@ -1923,7 +1927,7 @@ _link_runtime_dists() {
   else
     printf '%s\n' "$1" > "$2/.source-path"
   fi
-  for d in design/dist design/assets make-pdf/dist freeze/bin careful/bin review/specialists extension crew/lib digital-twin/references; do
+  for d in design/dist design/assets make-pdf/dist freeze/bin careful/bin review/specialists extension crew/bin crew/lib digital-twin/references; do
     [ -d "$1/$d" ] || continue
     if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$2/$d" ] || [ ! -e "$2/$d" ]; then
       case "$d" in */*) mkdir -p "$2/${d%/*}" ;; esac
@@ -1952,6 +1956,14 @@ _link_runtime_dists() {
     if [ "$IS_WINDOWS" -eq 1 ] || [ -L "$2/$f" ] || [ ! -e "$2/$f" ]; then
       case "$f" in */*) mkdir -p "$2/${f%/*}" ;; esac
       _link_or_copy "$1/$f" "$2/$f"
+    fi
+  done
+  # A file an older release linked here and this one no longer has: the link is
+  # dead and points at its own place in the checkout, so setup made it.
+  for f in "$2"/* "$2"/*/*; do
+    if [ -L "$f" ] && [ ! -e "$f" ] && [ "$(readlink "$f")" = "$1/${f#"$2"/}" ]; then
+      rm -f "$f"
+      [ "${f%/*}" = "$2" ] || rmdir "${f%/*}" 2>/dev/null || true
     fi
   done
 }
@@ -2570,8 +2582,22 @@ EOF
 # Reads _PW_FAIL_REASON (the best-effort Chromium bootstrap in # 2 records why
 # the bundled browser is unusable) so the line never promises a fallback
 # browser that cannot launch. GSTACK_SKIP_ASIDE=1 (the library's and the
-# skills' opt-out) counts as Aside absent. Pinned by test/setup-browser-hint.test.ts.
+# skills' opt-out) counts as Aside absent and is never asked to install it. Pinned by test/setup-browser-hint.test.ts.
 _browser_hint() {
+  if [ "$(uname -s)" != "Darwin" ]; then
+    if [ "${_PW_FAIL_REASON:-}" = "skipped" ]; then
+      log "  browser: none available — Chromium install skipped by request (GSTACK_SKIP_PLAYWRIGHT=1); re-run ./setup without the flag"
+    elif [ -n "${_PW_FAIL_REASON:-}" ]; then
+      log "  browser: none available — Chromium bootstrap: ${_PW_FAIL_REASON}; fix the bootstrap and re-run ./setup"
+    else
+      log "  browser: gstack browser"
+    fi
+    return
+  fi
+  local _install="install Aside (aside.com, macOS 15+) or " _primary=" (fallback). Install Aside for the primary path: aside.com (macOS 15+)"
+  if [ "${GSTACK_SKIP_ASIDE:-}" = "1" ]; then
+    _install="Aside skipped by request (GSTACK_SKIP_ASIDE=1); " _primary="; Aside skipped by request (GSTACK_SKIP_ASIDE=1)"
+  fi
   if [ "${GSTACK_SKIP_ASIDE:-}" != "1" ] && command -v aside >/dev/null 2>&1; then
     if [ -n "${_PW_FAIL_REASON:-}" ]; then
       log "  browser: Aside (primary) — gstack browser fallback unavailable (Chromium bootstrap: ${_PW_FAIL_REASON})"
@@ -2580,11 +2606,11 @@ _browser_hint() {
     fi
   elif [ "${_PW_FAIL_REASON:-}" = "skipped" ]; then
     # An explicit opt-out (GSTACK_SKIP_PLAYWRIGHT=1) is a request, not a failure — same wording as the summary.
-    log "  browser: none available — Chromium install skipped by request (GSTACK_SKIP_PLAYWRIGHT=1); install Aside (aside.com, macOS 15+) or re-run ./setup without the flag"
+    log "  browser: none available — Chromium install skipped by request (GSTACK_SKIP_PLAYWRIGHT=1); ${_install}re-run ./setup without the flag"
   elif [ -n "${_PW_FAIL_REASON:-}" ]; then
-    log "  browser: none available — Chromium bootstrap: ${_PW_FAIL_REASON}; install Aside (aside.com, macOS 15+) or fix the bootstrap and re-run ./setup"
+    log "  browser: none available — Chromium bootstrap: ${_PW_FAIL_REASON}; ${_install}fix the bootstrap and re-run ./setup"
   else
-    log "  browser: gstack browser (fallback). Install Aside for the primary path: aside.com (macOS 15+)"
+    log "  browser: gstack browser${_primary}"
   fi
 }
 
@@ -2680,10 +2706,9 @@ fi
 # membership inline with "${_DISABLED_SKILLS:- }", so a linker extracted on its
 # own (tests) behaves as "nothing disabled".
 _USER_DISABLED_SKILLS="$(gstack_disabled_config "$("$GSTACK_CONFIG" get disabled_skills 2>/dev/null || true)")"
-# Retired skills, and the crew skills off a Capy machine
-# (GSTACK_UNREGISTERED_SKILLS), take the same no-entry path on every host; only
+# Retired skills take the same no-entry path on every host; only
 # the user's own list is reported and passed to the router.
-_DISABLED_SKILLS="$(gstack_disabled_normalize "$GSTACK_UNREGISTERED_SKILLS $_USER_DISABLED_SKILLS")"
+_DISABLED_SKILLS="$(gstack_disabled_normalize "$GSTACK_RETIRED_SKILLS $_USER_DISABLED_SKILLS")"
 # Every render of the router (committed-path renders of env-var hosts and the
 # per-install renders) omits disabled skills (C8); the default Claude router is
 # rendered in place by gstack-relink.
@@ -2987,8 +3012,10 @@ ensure_playwright_browser() {
   # #2136: fresh installs hung forever at this probe (macOS arm64) and
   # re-runs stacked stuck process trees, so skills never got linked. Prefer
   # Node everywhere it exists, fall back to Bun on non-Windows, bound with a
-  # 90s deadline, honor browse/src/chromium-sandbox.ts policy (explicit
-  # GSTACK_CHROMIUM_NO_SANDBOX=1 opt-in only) and GSTACK_CHROMIUM_PATH, and
+  # 90s deadline, honor browse/src/chromium-sandbox.ts policy (sandbox
+  # on unless GSTACK_CHROMIUM_NO_SANDBOX=1 or the host cannot have one; on
+  # Windows a crash with it, never a timeout, gets one try without, because
+  # browse does the same) and GSTACK_CHROMIUM_PATH, and
   # verify launch -> navigate -> close while recording _PW_PROBE_STAGE,
   # _PW_PROBE_ERR, and _PW_PROBE_RC so post-install diagnostics distinguish
   # missing shared libraries, sandbox denials, navigation errors, close
@@ -2997,7 +3024,7 @@ ensure_playwright_browser() {
   _PW_PROBE_ERR=""
   _PW_PROBE_RC=0
   local probe_js err_file stage_file stage_env rc=0
-  probe_js='process.exitCode = 1; const fs = require("fs"); const sf = process.env._GSTACK_PW_STAGE_FILE || ""; const mark = (s) => { if (sf) { try { fs.writeFileSync(sf, s); } catch {} } }; const isRoot = typeof process.getuid === "function" && process.getuid() === 0; const chromiumSandbox = process.platform !== "win32" && process.env.GSTACK_CHROMIUM_NO_SANDBOX !== "1" && !process.env.CI && !process.env.CONTAINER && !isRoot && !fs.existsSync("/.dockerenv"); const launchOpts = { chromiumSandbox, handleSIGTERM: false, ...(process.env.GSTACK_CHROMIUM_PATH ? { executablePath: process.env.GSTACK_CHROMIUM_PATH } : {}) }; let b; process.on("SIGTERM", () => { try { const p = b && typeof b.process === "function" && b.process(); if (p) p.kill("SIGKILL"); } catch {} process.exit(124); }); const { chromium } = require(process.cwd() + "/node_modules/playwright"); (async () => { mark("launch"); b = await chromium.launch(launchOpts); if (typeof b.newPage === "function") { mark("navigate"); try { const p = await b.newPage(); await p.setContent("<title>gstack probe</title><p id=v>ok</p>", { timeout: 15000 }); if (await p.textContent("#v") !== "ok") throw new Error("probe navigation returned unexpected content"); } catch (navErr) { try { await b.close(); } catch {} throw navErr; } } mark("close"); await b.close(); mark("ok"); })().then(() => process.exit(0), (error) => { console.error(error && error.message ? error.message : String(error)); process.exit(1); });'
+  probe_js='process.exitCode = 1; const fs = require("fs"); const sf = process.env._GSTACK_PW_STAGE_FILE || ""; let stage = "launch"; const mark = (s) => { stage = s; if (sf) { try { fs.writeFileSync(sf, s); } catch {} } }; const isRoot = typeof process.getuid === "function" && process.getuid() === 0; const chromiumSandbox = process.env.GSTACK_CHROMIUM_NO_SANDBOX !== "1" && !process.env.CI && !process.env.CONTAINER && !isRoot && !fs.existsSync("/.dockerenv"); const launchOpts = { handleSIGTERM: false, ...(process.platform === "win32" ? { timeout: 60000 } : {}), ...(process.env.GSTACK_CHROMIUM_PATH ? { executablePath: process.env.GSTACK_CHROMIUM_PATH } : {}) }; let b; const killBrowser = () => { try { const p = b && typeof b.process === "function" && b.process(); if (p) p.kill("SIGKILL"); } catch {} }; const closeTimeoutMs = Number(process.env.GSTACK_PW_CLOSE_TIMEOUT_MS) > 0 ? Math.min(Number(process.env.GSTACK_PW_CLOSE_TIMEOUT_MS), 10000) : 10000; const closeBrowser = async () => { let t; const timeout = new Promise((resolve) => { t = setTimeout(() => resolve("timeout"), closeTimeoutMs); }); try { const r = await Promise.race([Promise.resolve().then(() => b.close()), timeout]); if (r === "timeout") killBrowser(); } finally { clearTimeout(t); } }; process.on("SIGTERM", () => { killBrowser(); process.exit(124); }); const { chromium } = require(process.cwd() + "/node_modules/playwright"); const tryOnce = async (chromiumSandbox) => { mark("launch"); b = await chromium.launch({ ...launchOpts, chromiumSandbox }); if (typeof b.newPage === "function") { mark("navigate"); try { const p = await b.newPage(); await p.setContent("<title>gstack probe</title><p id=v>ok</p>", { timeout: 15000 }); if (await p.textContent("#v") !== "ok") throw new Error("probe navigation returned unexpected content"); } catch (navErr) { try { await b.close(); } catch {} throw navErr; } } mark("close"); await closeBrowser(); mark("ok"); }; const probe = async () => { try { await tryOnce(chromiumSandbox); } catch (err) { if (process.platform !== "win32" || !chromiumSandbox) throw err; if (err && err.name === "TimeoutError") { err.message += "\nSomething on this computer, such as security software, may block the Chromium sandbox. To check, set GSTACK_CHROMIUM_NO_SANDBOX=1 and run it again. Keep that only for pages you trust."; throw err; } const first = stage; await tryOnce(false).catch(() => { mark(first); throw err; }); } }; probe().then(() => process.exit(0), (error) => { console.error(error && error.message ? error.message : String(error)); process.exit(1); });'
   err_file="$(mktemp "${TMPDIR:-/tmp}/gstack-pw-probe-err.XXXXXX" 2>/dev/null || true)"
   stage_file="$(mktemp "${TMPDIR:-/tmp}/gstack-pw-probe-stage.XXXXXX" 2>/dev/null || true)"
   stage_env="$stage_file"
@@ -3392,6 +3419,21 @@ if [ "$GSTACK_SETUP_AUTO_CODEX_REFRESH" != 1 ] && [ "$LAB_MODE" -eq 0 ]; then
     --install-dir "$SOURCE_GSTACK_DIR" --skills-dir "$INSTALL_SKILLS_DIR"; then
     if [ "$CODEX_REPO_LOCAL" -eq 0 ]; then unset GSTACK_DEFER_CLAUDE_RENAME_PRUNE; fi
   fi
+fi
+
+# Without support for links (the default on Windows) Git writes a tracked link as a text file holding the link's target, and
+# installed pre-push hooks start this one by name. Make it a link again, or a small program where that can't be done.
+# Git Bash gets the program in any case: its cp stops at a link or copies what it leads to, so the copies made below need a file.
+# --assume-unchanged keeps an update from taking the program for a local edit.
+_REFRESH_HOOKS="$IS_WINDOWS"
+_HOOK_LINK="$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush"
+case "${OSTYPE:-}" in msys*|cygwin*) _HOOK_LINK="" ;; esac
+if [ -z "$_HOOK_LINK" ] || { [ ! -L "$_HOOK_LINK" ] \
+  && { [ "$IS_WINDOWS" -eq 1 ] || ! _link_or_copy gstack-redact-prepush.sh "$_HOOK_LINK"; }; }; then
+  _REFRESH_HOOKS=1
+  cp -f "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush-start.js" "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush.new.$$" \
+    && mv -f "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush.new.$$" "$SOURCE_GSTACK_DIR/bin/gstack-redact-prepush"
+  git -C "$SOURCE_GSTACK_DIR" update-index --assume-unchanged bin/gstack-redact-prepush 2>/dev/null || true
 fi
 
 # 1. Build browse binary if needed (smart rebuild: stale sources, package.json, lock).
@@ -4048,18 +4090,14 @@ elif ! ensure_playwright_browser; then
       _pw_fail windows-no-node "Node.js is required on Windows to launch Chromium (Bun cannot: oven-sh/bun#4253) — install from https://nodejs.org/ and re-run ./setup"
     else
       echo "Windows detected — verifying Node.js can load Playwright..."
-      if ! (
-        cd "$SOURCE_GSTACK_DIR"
-        # Bun's node_modules already has playwright; verify Node can require it.
-        # @ngrok/ngrok is externalized in server-node.mjs and resolved at runtime;
-        # verify the platform-specific native binary is installed so /pair-agent
-        # tunnels don't fail later with a cryptic module-not-found error.
-        # &&-chained: errexit is off inside an `if` condition, so a failed npm
-        # install on the first line must not be masked by the second.
-        { node -e "require('playwright')" 2>/dev/null || npm install --no-save playwright; } &&
-        { node -e "require('@ngrok/ngrok')" 2>/dev/null || npm install --no-save @ngrok/ngrok; }
-      ); then
-        _pw_fail windows-node-modules "npm could not install playwright / @ngrok/ngrok for Node.js"
+      # Bun's node_modules already has playwright; verify Node can load it.
+      if ! (cd "$SOURCE_GSTACK_DIR" && { node -e "require('playwright')" || npm install --no-save playwright; }); then
+        _pw_fail windows-node-modules "npm could not install playwright for Node.js"
+      # Only /pair-agent's tunnel loads ngrok, so the browser counts as working
+      # without it. Its binary needs Microsoft's C++ runtime, which a new Windows
+      # lacks and npm can't add.
+      elif ! (cd "$SOURCE_GSTACK_DIR" && node -e "require('@ngrok/ngrok')") 2>/dev/null; then
+        echo "  note: ngrok can't start here, most likely because Microsoft's C++ runtime is missing. Only sharing your browser over the internet (/pair-agent) needs it. To add it: winget install --source winget Microsoft.VCRedist.2015+.x64"
       fi
     fi
   fi
@@ -4091,6 +4129,8 @@ if [ "$LAB_MODE" -eq 1 ]; then
   mkdir -p "$GSTACK_STATE_ROOT/projects"
 else
   mkdir -p "$HOME/.gstack/projects"
+  # For gstack-uninstall, also when the state itself is somewhere else.
+  : 2>/dev/null > "$HOME/.gstack/.setup-ran" || true
 fi
 
 # OpenClaw and Hermes: gstack-harness copies this checkout's render for the
@@ -4117,6 +4157,7 @@ if [ -n "$INSTALL_HARNESS" ]; then
   _setup_print_summary
   [ "$_HARNESS_RC" -eq 4 ] && exit 4
   printf '%s' "$_SETUP_ROWS" | _setup_ready_line
+  if [ "${_GSTACK_TELDEF_NEW:-0}" = 1 ] && [ "$LAB_MODE" -eq 0 ] && [ "$QUIET" -eq 0 ]; then gstack_teldef_finish "$SOURCE_GSTACK_DIR"; fi
   exit 0
 fi
 
@@ -4192,6 +4233,18 @@ _link_skill_runtime_assets() {
     if [ "$IS_WINDOWS" -eq 1 ] && [ -d "$dst_dir/$asset_name" ] && [ ! -L "$dst_dir/$asset_name" ]; then
       find "$dst_dir/$asset_name" -type d \( -name node_modules -o -name .build -o -name dist \) -prune -exec rm -rf {} + 2>/dev/null || true
     fi
+  done
+  # Assets an older release linked here and this one no longer has: a dead link
+  # that points at its own place in the checkout or the render, so setup made it.
+  for asset in "$dst_dir"/* "$dst_dir"/*/*; do
+    [ -L "$asset" ] && [ ! -e "$asset" ] || continue
+    asset_name="${asset#"$dst_dir"/}"
+    case "$(readlink "$asset")" in
+      "$src_dir/$asset_name"|"${render_dir:-$src_dir}/$asset_name") ;;
+      *) continue ;;
+    esac
+    rm -f "$asset"
+    [ "${asset%/*}" = "$dst_dir" ] || rmdir "${asset%/*}" 2>/dev/null || true
   done
 }
 
@@ -6737,7 +6790,7 @@ _skill_hook_gate() {
   local -a regs=("$event" "$cmd" "$matcher")
   [ "$#" -gt 9 ] && regs+=("${@:10}")
   def="$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$SKILL_ROUTE_BIN" --default "$key" 2>/dev/null || true)"
-  [ "$def" = "on" ] || def="off"
+  case "$key:$def" in *:on|destructive_guard:wipes) ;; *) def="off" ;; esac
   if [ -n "$mode" ]; then
     decision="$mode"; src="flag"
   elif [ -n "${!env_name:-}" ]; then
@@ -6751,10 +6804,11 @@ _skill_hook_gate() {
     fi
   fi
   decision=$(printf '%s' "$decision" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
-  case "$decision" in
-    on|yes|y|true|1)       decision="on" ;;
-    off|no|n|false|skip|0) decision="off" ;;
-    "")                    decision="$def" ;;
+  case "$key:$decision" in
+    destructive_guard:wipes) ;;
+    *:on|*:yes|*:y|*:true|*:1)       decision="on" ;;
+    *:off|*:no|*:n|*:false|*:skip|*:0) decision="off" ;;
+    *:)                              decision="$def" ;;
     *)
       log "  WARNING: unrecognized $key value '$decision' (from $src) — using default '$def' for this run, not persisting"
       decision="$def"; unrecognized=1 ;;
@@ -7017,12 +7071,13 @@ case "$_BUN_SAVED" in
         || { rm -f "$SOURCE_GSTACK_DIR/.gstack-bun-path.$$" 2>/dev/null || true; log "  note: could not save the path of Bun in $SOURCE_GSTACK_DIR/.gstack-bun-path; hooks look for Bun on PATH and in its usual folders"; }
     fi ;;
 esac
-# /careful's destructive-command check in every session (GST-3110): the same
-# check-careful.sh, its ask and deny unchanged, without the model loading /careful.
+# The destructive-command check in every session (GST-3110): check-careful.sh
+# without the model loading /careful. At wipes, its default, it asks nothing and
+# only refuses a wipe of a disk, the home folder, or a system or personal folder.
 DESTRUCTIVE_GUARD_HOOK="$(_hook_command_path hosts/claude/hooks/destructive-guard-hook || true)"
 _skill_hook_gate destructive_guard "$DESTRUCTIVE_GUARD_MODE" GSTACK_DESTRUCTIVE_GUARD PreToolUse \
   "$DESTRUCTIVE_GUARD_HOOK" gstack-destructive-guard 10 \
-  "destructive commands (rm -rf, DROP TABLE, force-push) ask before they run" 'Bash|PowerShell'
+  "a wipe of a disk, the home folder, or a system or personal folder is refused" 'Bash|PowerShell'
 # /freeze edit-boundary check on Codex apply_patch (active only while /freeze is set).
 if [ -n "${CODEX_HOOKS_FILE:-}" ]; then
   _codex_hook_gate freeze on "/freeze"
@@ -7048,7 +7103,8 @@ _HOOKS_NOTICE_MARKER="$GSTACK_STATE_ROOT/.hooks-on-by-default-notice"
 if [ -n "$_HOOKS_ON_BY_DEFAULT" ] && [ "$QUIET" -eq 0 ] && [ ! -e "$_HOOKS_NOTICE_MARKER" ]; then
   log ""
   log "gstack's helper hooks are now on by default. This run turned on:$_HOOKS_ON_BY_DEFAULT"
-  log "  destructive_guard: rm -rf, DROP TABLE, force-push and the like ask before they run"
+  log "  destructive_guard: refuses a wipe of a disk, the home folder, or a system or personal folder; asks nothing"
+  log "  (every /careful check in every session: gstack-config set destructive_guard on)"
   log "  Turn one off: gstack-config set <name> off (takes effect on the next prompt), or ./setup --no-destructive-guard."
   log "  Optional hooks (off by default): ./setup --skill-contracts, ./setup --skill-routing"
   log "  Docs: docs/skill-routing-and-contracts.md"
@@ -7145,6 +7201,12 @@ if [ "${LAB_MODE:-0}" -eq 0 ] && ! grep -q '^redact_prepush_hook:' "$_GSTACK_CFG
     log "     Enable once: gstack-config set redact_prepush_hook true — /gstack-ship"
     log "     installs the hook automatically in every repo you ship from."
   fi
+fi
+
+# Elsewhere an installed hook from an earlier gstack replaces itself at its next push.
+if [ "$_REFRESH_HOOKS" -eq 1 ] && [ "${LAB_MODE:-0}" -eq 0 ]; then
+  bun_cmd --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$SOURCE_GSTACK_DIR/bin/gstack-global-discover.ts" --since 730d --format json 2>/dev/null \
+    | bun_cmd --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$SOURCE_GSTACK_DIR/bin/gstack-redact" refresh-prepush-hooks || true
 fi
 
 if [ -n "$_UC_INITIAL" ]; then
@@ -7375,3 +7437,4 @@ _macos_spotlight_hint() {
 }
 _macos_spotlight_hint || true
 printf '%s' "$_SETUP_ROWS" | _setup_ready_line
+if [ "${_GSTACK_TELDEF_NEW:-0}" = 1 ] && [ "$LAB_MODE" -eq 0 ] && [ "$QUIET" -eq 0 ]; then gstack_teldef_finish "$SOURCE_GSTACK_DIR"; fi
